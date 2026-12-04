@@ -49,7 +49,7 @@ var DEFAULT_CONNECTION_TYPE = 'sequence';
 var BASE_RICH_TEXT_ALLOWED_TAGS = new Set(['A', 'B', 'BR', 'DIV', 'EM', 'FONT', 'H1', 'H2', 'H3', 'I', 'IMG', 'INPUT', 'LABEL', 'LI', 'OL', 'P', 'S', 'SPAN', 'STRONG', 'U', 'UL']);
 var TABLE_RICH_TEXT_ALLOWED_TAGS = new Set(['TABLE', 'TBODY', 'TD', 'TH', 'THEAD', 'TR']);
 var DEFAULT_NODE_METADATA = { price: '', currency: 'USD', date: '', time: '' };
-var NODE_PRICE_CURRENCIES = ['USD', 'EUR', 'GBP', 'JPY', 'CNY', 'TWD'];
+var NODE_PRICE_CURRENCIES = ['USD', 'EUR', 'GBP', 'JPY', 'CNY', 'TWD', 'PHP'];
 var GROUP_NODE_DEFAULT_SIZE = { width: 280, height: 180 };
 var GROUP_NODE_MIN_SIZE = { width: 180, height: 120 };
 

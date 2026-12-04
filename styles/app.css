@@ -954,40 +954,60 @@
             box-shadow: 0 10px 24px rgba(15, 23, 42, 0.14);
         }
         .node-metadata {
-            display: grid;
-            gap: 6px;
+            display: flex;
+            flex-wrap: wrap;
+            justify-content: center;
+            gap: 4px;
             width: 100%;
-            max-width: 220px;
+            max-width: 240px;
+            margin-top: 2px;
             pointer-events: none;
         }
         .node-metadata[hidden] {
             display: none;
         }
         .node-metadata-item {
-            display: grid;
-            gap: 3px;
-            padding: 8px 10px;
-            border-radius: 14px;
-            background:
-                linear-gradient(180deg, rgba(255, 255, 255, 0.52), rgba(255, 255, 255, 0.18)),
-                rgba(255, 255, 255, 0.24);
-            border: 1px solid rgba(148, 163, 184, 0.28);
-            box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.44);
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+            max-width: 100%;
+            padding: 2px 8px 2px 6px;
+            border-radius: 999px;
+            background: rgba(99, 102, 241, 0.08);
+            border: 1px solid rgba(99, 102, 241, 0.14);
+            color: inherit;
+            line-height: 1.4;
         }
+        .node-metadata-item.date {
+            background: rgba(14, 165, 233, 0.08);
+            border-color: rgba(14, 165, 233, 0.16);
+        }
+        .node-metadata-item.time {
+            background: rgba(245, 158, 11, 0.09);
+            border-color: rgba(245, 158, 11, 0.18);
+        }
+        .node-metadata-icon {
+            display: inline-flex;
+            flex-shrink: 0;
+            color: #6366f1;
+        }
+        .node-metadata-item.date .node-metadata-icon { color: #0284c7; }
+        .node-metadata-item.time .node-metadata-icon { color: #d97706; }
         .node-metadata-key {
-            display: block;
-            font-size: 10px;
-            font-weight: 800;
-            letter-spacing: 0.08em;
-            text-transform: uppercase;
-            color: #64748b;
+            position: absolute;
+            width: 1px;
+            height: 1px;
+            overflow: hidden;
+            clip: rect(0 0 0 0);
+            white-space: nowrap;
         }
         .node-metadata-value {
-            display: block;
-            font-size: 12px;
-            font-weight: 800;
-            line-height: 1.2;
-            color: inherit;
+            font-size: 11px;
+            font-weight: 600;
+            font-variant-numeric: tabular-nums;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
         }
         .node.table .label table {
             width: 100%;
@@ -1121,11 +1141,6 @@
             max-width: none;
             margin-top: auto;
         }
-        .node.group .node-metadata-item {
-            background:
-                linear-gradient(180deg, rgba(255, 255, 255, 0.42), rgba(255, 255, 255, 0.14)),
-                rgba(255, 255, 255, 0.12);
-        }
         .node.group .collapse-btn {
             z-index: 11;
         }
@@ -1212,8 +1227,8 @@
         .node.floatingText .node-metadata {
             max-width: 240px;
         }
-        .node.floatingText .node-metadata-item {
-            background: rgba(255, 255, 255, 0.86);
+        .node.floatingText .node-metadata {
+            justify-content: flex-start;
         }
         .node.floatingText.selected,
         .node.floatingText.editing {
@@ -3164,15 +3179,13 @@ html.theme-dark .node.decision::before { background: #333333; }
 html.theme-dark .node.decision.selected::before { background: var(--primary); }
 html.theme-dark .node.decision { filter: drop-shadow(0 4px 12px rgba(0, 0, 0, 0.6)); }
 
-html.theme-dark .node-metadata-item,
-html.theme-dark .node.group .node-metadata-item,
-html.theme-dark .node.floatingText .node-metadata-item {
+html.theme-dark .node-metadata-item {
     background: rgba(255, 255, 255, 0.05);
-    border-color: rgba(255, 255, 255, 0.08);
-    box-shadow: none;
+    border-color: rgba(255, 255, 255, 0.09);
 }
-
-html.theme-dark .node-metadata-key { color: #8a8a8a; }
+html.theme-dark .node-metadata-icon { color: #a5b4fc; }
+html.theme-dark .node-metadata-item.date .node-metadata-icon { color: #7dd3fc; }
+html.theme-dark .node-metadata-item.time .node-metadata-icon { color: #fcd34d; }
 
 html.theme-dark .node.floatingText { background: transparent; box-shadow: none; border-color: transparent; }
 html.theme-dark .node.floatingText.selected,

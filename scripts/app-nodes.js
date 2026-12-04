@@ -1,5 +1,12 @@
 // Node creation, hierarchy, and visibility helpers.
 
+    const NODE_METADATA_ICON_ATTRS = 'viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"';
+    const NODE_METADATA_ICONS = {
+        price: `<svg ${NODE_METADATA_ICON_ATTRS}><path d="M20.6 13.4 13.4 20.6a2 2 0 0 1-2.8 0L3 13V3h10l7.6 7.6a2 2 0 0 1 0 2.8Z"/><circle cx="7.5" cy="7.5" r="1.2"/></svg>`,
+        date: `<svg ${NODE_METADATA_ICON_ATTRS}><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 10h18"/></svg>`,
+        time: `<svg ${NODE_METADATA_ICON_ATTRS}><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>`
+    };
+
     function formatNodeMetadataPrice(metadata = {}) {
         const sanitizedMetadata = sanitizeNodeMetadata(metadata);
         if (!sanitizedMetadata.price) return '';
@@ -72,14 +79,22 @@
             const itemEl = document.createElement('div');
             itemEl.className = `node-metadata-item ${entry.kind}`;
 
+            itemEl.title = `${entry.label}: ${entry.value}`;
+
+            const iconEl = document.createElement('span');
+            iconEl.className = 'node-metadata-icon';
+            iconEl.setAttribute('aria-hidden', 'true');
+            iconEl.innerHTML = NODE_METADATA_ICONS[entry.kind] || '';
+
             const labelEl = document.createElement('span');
             labelEl.className = 'node-metadata-key';
             labelEl.textContent = entry.label;
 
-            const valueEl = document.createElement('strong');
+            const valueEl = document.createElement('span');
             valueEl.className = 'node-metadata-value';
             valueEl.textContent = entry.value;
 
+            itemEl.appendChild(iconEl);
             itemEl.appendChild(labelEl);
             itemEl.appendChild(valueEl);
             metadataEl.appendChild(itemEl);
