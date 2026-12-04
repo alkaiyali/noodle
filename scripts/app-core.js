@@ -442,6 +442,22 @@ var pendingTableEditContext = null;
         return window.CSS?.supports?.('color', normalizedValue) ? normalizedValue : '';
     }
 
+    // Colors new items are created with. Items still on these defaults follow
+    // the active theme via CSS instead of being pinned to light inline colors.
+    const DEFAULT_SURFACE_COLORS = {
+        bg: ['#ffffff', '#fff', 'white', 'rgb(255, 255, 255)'],
+        groupBg: ['#eff6ff', 'rgb(239, 246, 255)'],
+        noteBg: ['#fef9c3', 'rgb(254, 249, 195)'],
+        text: ['#0f172a', 'rgb(15, 23, 42)'],
+        noteText: ['#713f12', 'rgb(113, 63, 18)']
+    };
+
+    function isDefaultSurfaceColor(value, kind) {
+        const normalized = String(value || '').trim().toLowerCase();
+        if (!normalized) return true;
+        return (DEFAULT_SURFACE_COLORS[kind] || []).includes(normalized);
+    }
+
     function sanitizeNodePrice(value = '') {
         const normalizedValue = String(value ?? '').trim().replace(/,/g, '');
         if (!normalizedValue) return '';
@@ -1473,11 +1489,11 @@ var pendingTableEditContext = null;
                 } else if (n.type === 'note') {
                     const noteDefaultFill = isDarkTheme ? '#422006' : '#fef9c3';
                     const noteDefaultStroke = isDarkTheme ? '#713f12' : '#fde047';
-                    shape.setAttribute('fill', n.bgColor || noteDefaultFill);
+                    shape.setAttribute('fill', isDefaultSurfaceColor(n.bgColor, 'noteBg') ? noteDefaultFill : n.bgColor);
                     shape.setAttribute('stroke', isDarkTheme ? '#713f12' : noteDefaultStroke);
                 } else {
                     const defaultFill = isDarkTheme ? '#0a0a0a' : '#ffffff';
-                    shape.setAttribute('fill', n.bgColor || defaultFill);
+                    shape.setAttribute('fill', isDefaultSurfaceColor(n.bgColor, 'bg') ? defaultFill : n.bgColor);
                     shape.setAttribute('stroke', isDarkTheme ? '#262626' : '#94a3b8');
                 }
                 shape.setAttribute('stroke-width', '2');
@@ -1491,7 +1507,7 @@ var pendingTableEditContext = null;
                     topRim.setAttribute('cy', n.y + ry);
                     topRim.setAttribute('rx', rx);
                     topRim.setAttribute('ry', ry);
-                    topRim.setAttribute('fill', n.bgColor || (isDarkTheme ? '#0a0a0a' : '#ffffff'));
+                    topRim.setAttribute('fill', isDefaultSurfaceColor(n.bgColor, 'bg') ? (isDarkTheme ? '#0a0a0a' : '#ffffff') : n.bgColor);
                     topRim.setAttribute('stroke', isDarkTheme ? '#262626' : '#94a3b8');
                     topRim.setAttribute('stroke-width', '2');
                     g.appendChild(topRim);
@@ -1511,7 +1527,7 @@ var pendingTableEditContext = null;
                     const text = document.createElementNS(ns, 'text');
                     const isFloating = n.type === 'floatingText';
                     const defaultTextFill = isDarkTheme ? '#f5f5f5' : '#0f172a';
-                    text.setAttribute('fill', n.textColor || defaultTextFill);
+                    text.setAttribute('fill', isDefaultSurfaceColor(n.textColor, n.type === 'note' ? 'noteText' : 'text') ? (n.type === 'note' && isDarkTheme ? '#fef08a' : (n.type === 'note' ? '#713f12' : defaultTextFill)) : n.textColor);
                     text.setAttribute('font-size', '14');
                     text.setAttribute('font-weight', '600');
                     text.setAttribute('font-family', 'system-ui, sans-serif');
@@ -1563,7 +1579,7 @@ var pendingTableEditContext = null;
                 rect.setAttribute('y', t.y);
                 rect.setAttribute('width', item.w);
                 rect.setAttribute('height', item.h);
-                rect.setAttribute('fill', t.bgColor || (isDarkTheme ? '#0a0a0a' : '#ffffff'));
+                rect.setAttribute('fill', isDefaultSurfaceColor(t.bgColor, 'bg') ? (isDarkTheme ? '#0a0a0a' : '#ffffff') : t.bgColor);
                 rect.setAttribute('stroke', isDarkTheme ? '#262626' : '#94a3b8');
                 rect.setAttribute('stroke-width', '2');
                 rect.setAttribute('rx', '8');
@@ -1693,7 +1709,11 @@ var pendingTableEditContext = null;
         currentThemeMode = mode;
         const prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
         const effectiveDark = mode === 'dark' || (mode === 'auto' && prefersDark);
+        // The class lives on <html> so the pre-paint boot script and runtime
+        // theme changes target the same scope; body keeps it for legacy checks.
+        document.documentElement.classList.toggle('theme-dark', effectiveDark);
         document.body.classList.toggle('theme-dark', effectiveDark);
+        document.documentElement.style.colorScheme = effectiveDark ? 'dark' : 'light';
         invalidateGridColor();
         if (typeof invalidateMinimapTheme === 'function') invalidateMinimapTheme();
         updateThemeUI();

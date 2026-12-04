@@ -29,6 +29,19 @@ function ok(message) {
         return;
     }
 
+    // The theme must be resolved by a blocking head script before the
+    // stylesheet loads, otherwise the first paint flashes the light theme.
+    const themeBootIndex = html.indexOf('scripts/theme-boot.js');
+    const stylesheetIndex = html.indexOf('styles/app.css');
+    const themeBootSource = themeBootIndex === -1 ? '' : fs.readFileSync(path.join(ROOT, 'scripts/theme-boot.js'), 'utf8');
+    if (themeBootIndex === -1 || stylesheetIndex === -1 || themeBootIndex > stylesheetIndex) {
+        fail('theme boot script must run before the stylesheet');
+    } else if (!themeBootSource.includes('noodle-theme') || !themeBootSource.includes('theme-dark')) {
+        fail('theme boot script is missing the saved/system theme resolution');
+    } else {
+        ok('theme boot script resolves theme before first paint');
+    }
+
     const dom = new JSDOM(html, {
         runScripts: 'outside-only',
         pretendToBeVisual: true,

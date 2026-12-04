@@ -32,8 +32,13 @@
     function applyTableAppearance(tableOrId) {
         const tableData = typeof tableOrId === 'string' ? tables[tableOrId] : tableOrId;
         if (!tableData) return;
-        tableData.el.style.backgroundColor = tableData.bgColor;
-        tableData.el.style.color = tableData.textColor;
+        // Default colors are left to the stylesheet so they follow the theme.
+        const bgIsDefault = isDefaultSurfaceColor(tableData.bgColor, 'bg');
+        const textIsDefault = isDefaultSurfaceColor(tableData.textColor, 'text');
+        if (bgIsDefault) tableData.el.style.removeProperty('background-color');
+        else tableData.el.style.backgroundColor = tableData.bgColor;
+        if (textIsDefault && bgIsDefault) tableData.el.style.removeProperty('color');
+        else tableData.el.style.color = tableData.textColor;
     }
 
     function serializeTable(tableOrId, extra = {}) {

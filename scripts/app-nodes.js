@@ -138,11 +138,25 @@
 
         node.bgColor = resolvedBg;
         node.textColor = resolvedText;
-        node.el.style.color = resolvedText;
+
+        // Default colors are left to the stylesheet so they follow the theme.
+        const bgKind = isGroup ? 'groupBg' : (node.type === 'note' ? 'noteBg' : 'bg');
+        const bgIsDefault = isDefaultSurfaceColor(resolvedBg, bgKind);
+        const textIsDefault = isDefaultSurfaceColor(resolvedText, node.type === 'note' ? 'noteText' : 'text');
+        if (textIsDefault && (bgIsDefault || isGroup || node.type === 'floatingText')) {
+            node.el.style.removeProperty('color');
+        } else {
+            node.el.style.color = resolvedText;
+        }
 
         if (isGroup) {
             node.el.style.backgroundColor = 'transparent';
             node.el.style.removeProperty('--decision-bg');
+            if (bgIsDefault) {
+                ['--group-border-color', '--group-overlay-top', '--group-overlay-mid', '--group-overlay-bottom']
+                    .forEach(prop => node.el.style.removeProperty(prop));
+                return;
+            }
             node.el.style.setProperty('--group-border-color', getColorWithAlpha(resolvedBg, 0.62, '#94a3b8'));
             node.el.style.setProperty('--group-overlay-top', getColorWithAlpha(resolvedBg, 0.32, '#eff6ff'));
             node.el.style.setProperty('--group-overlay-mid', getColorWithAlpha(resolvedBg, 0.12, '#dbeafe'));
@@ -151,7 +165,8 @@
         }
 
         if (node.type === 'decision') {
-            node.el.style.setProperty('--decision-bg', resolvedBg);
+            if (bgIsDefault) node.el.style.removeProperty('--decision-bg');
+            else node.el.style.setProperty('--decision-bg', resolvedBg);
             node.el.style.backgroundColor = 'transparent';
             node.el.style.removeProperty('--group-border-color');
             node.el.style.removeProperty('--group-overlay-top');
@@ -160,7 +175,8 @@
             return;
         }
 
-        node.el.style.backgroundColor = resolvedBg;
+        if (bgIsDefault && node.type !== 'floatingText') node.el.style.removeProperty('background-color');
+        else node.el.style.backgroundColor = resolvedBg;
         node.el.style.removeProperty('--decision-bg');
         node.el.style.removeProperty('--group-border-color');
         node.el.style.removeProperty('--group-overlay-top');
@@ -581,9 +597,9 @@ function pruneCollapsedNodeState() {
                 const isCollapsed = hasCollapsedBranches(id);
                 btn.style.display = 'flex'; btn.textContent = isCollapsed ? '+' : '-';
                 btn.classList.toggle('is-collapsed', isCollapsed);
-                btn.style.color = isCollapsed ? 'white' : '#64748b';
-                btn.style.background = isCollapsed ? 'var(--primary)' : 'white';
-                btn.style.borderColor = isCollapsed ? 'var(--primary)' : '#94a3b8';
+                btn.style.removeProperty('color');
+                btn.style.removeProperty('background');
+                btn.style.removeProperty('border-color');
             } else { btn.style.display = 'none'; }
         });
         updateToolbarColors(); drawConnections();
