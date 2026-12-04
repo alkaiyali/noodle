@@ -296,6 +296,21 @@
             x += layerWidths[layer] + columnGap;
         });
 
+        // Snake (boustrophedon) order: odd bands run right-to-left so each band
+        // continues directly below where the previous one ended, instead of the
+        // flow jumping diagonally back to the left edge.
+        const bandRight = {};
+        layerKeys.forEach(layer => {
+            const b = bandByLayer[layer];
+            bandRight[b] = Math.max(bandRight[b] || 0, xByLayer[layer] + layerWidths[layer]);
+        });
+        const totalWidth = Math.max(...Object.values(bandRight));
+        layerKeys.forEach(layer => {
+            if (bandByLayer[layer] % 2 === 1) {
+                xByLayer[layer] = totalWidth - xByLayer[layer] - layerWidths[layer];
+            }
+        });
+
         const bandHeights = [];
         layerKeys.forEach(layer => {
             const b = bandByLayer[layer];
