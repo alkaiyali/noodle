@@ -2162,6 +2162,23 @@
             border-bottom: 1px solid #f1f5f9;
             word-break: break-word;
         }
+        /* Long node text would otherwise push the stats off screen. */
+        .analytics-title {
+            display: -webkit-box;
+            -webkit-box-orient: vertical;
+            -webkit-line-clamp: 3;
+            line-clamp: 3;
+            overflow: hidden;
+        }
+        /* Flat chip: opt out of the global glass button gloss. */
+        .analytics-toggle-btn::before { display: none; }
+        .analytics-toggle-btn {
+            -webkit-backdrop-filter: none;
+            backdrop-filter: none;
+        }
+        #analytics-card .analytics-toggle-btn:hover {
+            box-shadow: none;
+        }
         .analytics-empty {
             font-size: 12px;
             line-height: 1.45;
@@ -3465,6 +3482,53 @@ html.theme-dark .metadata-input:focus {
 html.theme-dark .metadata-input::placeholder {
     color: #64748b;
 }
+
+/* Analytics card: one calm surface, hairline dividers, no nested black boxes. */
+html.theme-dark #analytics-card {
+    background: rgba(14, 14, 14, 0.94);
+    border-color: rgba(255, 255, 255, 0.08);
+}
+html.theme-dark .analytics-heading { color: #8a8a8a; }
+html.theme-dark .analytics-title { color: #ededed; }
+html.theme-dark #analytics-card .analytics-toggle-btn {
+    background: transparent;
+    border-color: transparent;
+    color: #8a8a8a;
+}
+html.theme-dark #analytics-card .analytics-toggle-btn:hover {
+    background: rgba(255, 255, 255, 0.08);
+    border-color: transparent;
+    color: #f5f5f5;
+}
+html.theme-dark .analytics-stat {
+    background: rgba(255, 255, 255, 0.03);
+    border-color: rgba(255, 255, 255, 0.06);
+}
+html.theme-dark .analytics-stat-label { color: #8a8a8a; }
+html.theme-dark .analytics-stat.accent {
+    background: rgba(16, 185, 129, 0.08);
+    border-color: rgba(16, 185, 129, 0.2);
+}
+html.theme-dark .metadata-editor {
+    background: transparent;
+    border-color: rgba(255, 255, 255, 0.06);
+}
+html.theme-dark .metadata-heading,
+html.theme-dark .metadata-field-label { color: #8a8a8a; }
+html.theme-dark .metadata-input {
+    background: rgba(255, 255, 255, 0.04);
+    border-color: rgba(255, 255, 255, 0.08);
+    color: #ededed;
+    color-scheme: dark;
+}
+html.theme-dark .metadata-input:hover { border-color: rgba(255, 255, 255, 0.16); }
+html.theme-dark .metadata-input:focus {
+    background: rgba(255, 255, 255, 0.06);
+    border-color: var(--primary);
+    box-shadow: 0 0 0 3px rgba(129, 140, 248, 0.18);
+}
+html.theme-dark .metadata-select option { background: #141414; color: #ededed; }
+html.theme-dark .analytics-note { color: #6b6b6b; }
 
 html.theme-dark .search-nav-btn,
 html.theme-dark .search-close-btn {

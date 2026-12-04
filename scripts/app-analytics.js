@@ -276,6 +276,7 @@
             analyticsGrid.style.display = 'none';
             analyticsGrid.innerHTML = '';
             analyticsTitle.textContent = selectedTableIds.size > 1 ? 'Multiple tables selected' : 'Table selected';
+            analyticsTitle.removeAttribute('title');
             analyticsEmpty.textContent = 'Tables are independent from graph analytics. Use the table bar or right-click menu to add or remove rows and columns.';
             analyticsNote.textContent = '';
             syncMetadataEditor(null);
@@ -287,6 +288,7 @@
             analyticsGrid.style.display = 'none';
             analyticsGrid.innerHTML = '';
             analyticsTitle.textContent = selectedNodes.size > 1 ? 'Multiple nodes selected' : 'No node selected';
+            analyticsTitle.removeAttribute('title');
             analyticsEmpty.textContent = selectedNodes.size > 1
                 ? 'Select one node to inspect a single branch at a time.'
                 : 'Select a single node to inspect its children, branch depth, and summed numbers.';
@@ -303,6 +305,7 @@
             analyticsGrid.style.display = 'none';
             analyticsGrid.innerHTML = '';
             analyticsTitle.textContent = getNodeText(node).trim() || 'Floating text';
+            analyticsTitle.title = analyticsTitle.textContent;
             analyticsEmpty.textContent = 'Floating text is excluded from branch analytics, but its metadata can still be shown on the canvas.';
             analyticsNote.textContent = '';
             syncMetadataEditor(node);
@@ -314,6 +317,7 @@
         const label = getNodeText(node).trim() || node.type;
 
         analyticsTitle.textContent = label;
+        analyticsTitle.title = label;
         analyticsGrid.style.display = 'grid';
         analyticsGrid.innerHTML = [
             renderAnalyticsStat('Total Children', stats.totalChildren),
