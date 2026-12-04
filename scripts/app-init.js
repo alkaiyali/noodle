@@ -22,6 +22,7 @@ var APP_ACTIONS = {
     'run-topological-layout': () => runTopologicalLayout(),
     'run-visual-tidy-layout': () => runVisualTidyLayout(),
     'rotate-layout-clockwise': () => rotateNodeLayoutClockwise(),
+    'run-line-layout': (actionEl) => runLineLayout(actionEl.dataset.lineAxis),
     'apply-rich-format': (actionEl) => applyRichTextCommand(actionEl.dataset.richCommand, actionEl.dataset.richValue || ''),
     'insert-rich-checkbox': () => insertRichCheckbox(),
     'insert-rich-link': () => insertRichLink(),

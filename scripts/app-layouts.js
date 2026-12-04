@@ -225,6 +225,82 @@
         applyNodePositions(positionMap);
     }
 
+    // Order nodes along the flow (topological), breaking ties and cycles by
+    // their current position along the chosen axis.
+    function getFlowOrderedNodeIds(nodeIds, axis) {
+        const positionKey = axis === 'horizontal' ? 'x' : 'y';
+        const crossKey = axis === 'horizontal' ? 'y' : 'x';
+        const byPosition = [...nodeIds].sort((a, b) => {
+            const delta = nodes[a][positionKey] - nodes[b][positionKey];
+            if (Math.abs(delta) > 1) return delta;
+            return nodes[a][crossKey] - nodes[b][crossKey];
+        });
+        const rank = Object.fromEntries(byPosition.map((id, index) => [id, index]));
+        const indegree = Object.fromEntries(nodeIds.map(id => [id, 0]));
+        const adjacency = Object.fromEntries(nodeIds.map(id => [id, []]));
+        getLayoutConnectionPairs(nodeIds).forEach(({ fromId, toId }) => {
+            adjacency[fromId].push(toId);
+            indegree[toId] += 1;
+        });
+
+        const ordered = [];
+        const placed = new Set();
+        const ready = byPosition.filter(id => indegree[id] === 0);
+        while (ordered.length < nodeIds.length) {
+            if (!ready.length) {
+                // Cycle: release the earliest unplaced node by position.
+                ready.push(byPosition.find(id => !placed.has(id)));
+            }
+            ready.sort((a, b) => rank[a] - rank[b]);
+            const id = ready.shift();
+            if (placed.has(id)) continue;
+            placed.add(id);
+            ordered.push(id);
+            adjacency[id].forEach(nextId => {
+                indegree[nextId] -= 1;
+                if (indegree[nextId] === 0 && !placed.has(nextId)) ready.push(nextId);
+            });
+        }
+        return ordered;
+    }
+
+    function runLineLayout(axis = 'horizontal') {
+        const selectedIds = getSelectedVisibleNodeIds();
+        const nodeIds = selectedIds.length > 1 ? selectedIds : getVisibleNodeIds();
+        if (nodeIds.length < 2) return;
+
+        const isHorizontal = axis === 'horizontal';
+        const metrics = getNodeMetrics(nodeIds);
+        const metricsById = Object.fromEntries(metrics.map(metric => [metric.id, metric]));
+        const bounds = getNodeBounds(metrics);
+        const orderedIds = getFlowOrderedNodeIds(nodeIds, axis);
+        const gap = isHorizontal
+            ? Math.max(60, Math.min(120, Math.round(getMedianMetricSize(metrics, 'width') * 0.35 + 24)))
+            : Math.max(40, Math.min(90, Math.round(getMedianMetricSize(metrics, 'height') * 0.45 + 20)));
+
+        const positionMap = {};
+        if (isHorizontal) {
+            const centerY = bounds.top + bounds.height / 2;
+            let cursorX = bounds.left;
+            orderedIds.forEach(id => {
+                const metric = metricsById[id];
+                positionMap[id] = { x: cursorX, y: centerY - metric.height / 2 };
+                cursorX += metric.width + gap;
+            });
+        } else {
+            const centerX = bounds.left + bounds.width / 2;
+            let cursorY = bounds.top;
+            orderedIds.forEach(id => {
+                const metric = metricsById[id];
+                positionMap[id] = { x: centerX - metric.width / 2, y: cursorY };
+                cursorY += metric.height + gap;
+            });
+        }
+
+        applyNodePositions(positionMap);
+        showToast(`${isHorizontal ? 'Row' : 'Column'} layout: ${nodeIds.length} nodes`, 'success', 2200);
+    }
+
     function placeLayerNodes(bucket, desiredCenters, metricsById, rowGap) {
         if (!bucket.length) return {};
         if (bucket.length === 1) {

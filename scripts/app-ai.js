@@ -274,11 +274,11 @@ var AI_TOOLS = [
         type: 'function',
         function: {
             name: 'run_layout',
-            description: 'Auto-arrange nodes. "dag" = layered left-to-right flow; "tidy" = compact layout per connected component. Optionally limit to ids.',
+            description: 'Auto-arrange nodes. "dag" = layered left-to-right flow; "tidy" = compact layout per connected component; "row" / "column" = everything in one horizontal / vertical line in flow order. Optionally limit to ids.',
             parameters: {
                 type: 'object',
                 properties: {
-                    kind: { type: 'string', enum: ['dag', 'tidy'] },
+                    kind: { type: 'string', enum: ['dag', 'tidy', 'row', 'column'] },
                     ids: { type: 'array', items: { type: 'string' } }
                 },
                 required: ['kind']
@@ -500,6 +500,8 @@ var AI_TOOL_HANDLERS = {
         clearSelection();
         ids.forEach(id => addToSelection(id));
         if (args.kind === 'tidy') runVisualTidyLayout();
+        else if (args.kind === 'row') runLineLayout('horizontal');
+        else if (args.kind === 'column') runLineLayout('vertical');
         else runTopologicalLayout();
         clearSelection();
         previousSelection.forEach(id => { if (nodes[id]) addToSelection(id); });
