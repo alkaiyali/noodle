@@ -85,6 +85,19 @@
             // Normalize line/page deltas to pixels and cap big mouse-wheel notches.
             const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? viewport.clientHeight : 1;
             const delta = Math.max(-100, Math.min(100, e.deltaY * unit));
+            // Trackpad pinch (and precision scrolling) arrives as a fast stream of
+            // small pixel deltas: follow the fingers directly with a higher gain
+            // instead of easing, which feels sluggish and laggy for pinches.
+            if (e.deltaMode === 0 && Math.abs(delta) < 50) {
+                if (wheelZoom.frame) { cancelAnimationFrame(wheelZoom.frame); wheelZoom.frame = 0; }
+                const newZoom = clampZoomValue(zoom * Math.exp(-delta * 0.01));
+                panX = e.clientX - (e.clientX - panX) * (newZoom / zoom);
+                panY = e.clientY - (e.clientY - panY) * (newZoom / zoom);
+                zoom = newZoom;
+                wheelZoom.applied = zoom;
+                updateTransform();
+                return;
+            }
             const base = wheelZoom.frame && zoom === wheelZoom.applied ? wheelZoom.target : zoom;
             wheelZoom.target = clampZoomValue(base * Math.exp(-delta * 0.0015));
             wheelZoom.anchorX = e.clientX;
