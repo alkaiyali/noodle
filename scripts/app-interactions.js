@@ -67,6 +67,18 @@
     const pinchGesture = { total: 0, active: false, lastTime: 0 };
     const PINCH_DEAD_ZONE = 6;
 
+    // Trackpads fire several wheel/pinch events per frame. Update the camera
+    // state on every event but apply it (transform + grid repaint) once per
+    // frame, so the canvas never does more than one full redraw per frame.
+    let wheelViewFrame = 0;
+    function requestWheelViewUpdate() {
+        if (wheelViewFrame) return;
+        wheelViewFrame = requestAnimationFrame(() => {
+            wheelViewFrame = 0;
+            updateTransform();
+        });
+    }
+
     function stepWheelZoom() {
         wheelZoom.frame = 0;
         // Something else (fit, buttons, pinch) changed the zoom: abandon the animation.
@@ -108,7 +120,7 @@
                 panY = e.clientY - (e.clientY - panY) * (newZoom / zoom);
                 zoom = newZoom;
                 wheelZoom.applied = zoom;
-                updateTransform();
+                requestWheelViewUpdate();
                 return;
             }
             const base = wheelZoom.frame && zoom === wheelZoom.applied ? wheelZoom.target : zoom;
@@ -120,7 +132,7 @@
         } else {
             panX -= e.deltaX;
             panY -= e.deltaY;
-            updateTransform();
+            requestWheelViewUpdate();
         }
     }, { passive: false });
 
