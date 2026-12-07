@@ -1,6 +1,7 @@
 // Toolbar color sync and branch analytics rendering.
 
-    var analyticsCardCollapsed = false;
+    // Start collapsed so the card stays out of the way until someone opens it.
+    var analyticsCardCollapsed = true;
 
     function isCompactAnalyticsMode() {
         return window.matchMedia('(max-width: 680px) and (orientation: portrait)').matches;

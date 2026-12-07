@@ -2645,8 +2645,18 @@
         if (!minimapCanvas) return;
         const ctx = minimapCanvas.getContext('2d');
         if (!ctx) return;
-        const cw = minimapCanvas.width;
-        const ch = minimapCanvas.height;
+        // Draw in CSS pixels on a devicePixelRatio-sized backing store so the
+        // map stays sharp on HiDPI screens (pointer math uses CSS pixels too).
+        const cw = minimapCanvas.clientWidth || 160;
+        const ch = minimapCanvas.clientHeight || 110;
+        const dpr = Math.max(1, Math.min(3, window.devicePixelRatio || 1));
+        const backingW = Math.round(cw * dpr);
+        const backingH = Math.round(ch * dpr);
+        if (minimapCanvas.width !== backingW || minimapCanvas.height !== backingH) {
+            minimapCanvas.width = backingW;
+            minimapCanvas.height = backingH;
+        }
+        if (typeof ctx.setTransform === 'function') ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
         ctx.clearRect(0, 0, cw, ch);
 
         const nodeVals = Object.values(nodes).filter(n => n.el && n.el.style.display !== 'none');
@@ -2693,54 +2703,71 @@
         const offsetY = (ch - worldH * scale) / 2;
 
         const isDark = document.body.classList.contains('theme-dark');
-
-        nodeVals.forEach(n => {
-            const sz = getElementRenderSize(n.el);
-            const mx = offsetX + (n.x - minX) * scale;
-            const my = offsetY + (n.y - minY) * scale;
-            const mw = Math.max(2, sz.w * scale);
-            const mh = Math.max(2, sz.h * scale);
-            if (n.type === 'group') {
-                ctx.fillStyle = isDark ? 'rgba(255, 255, 255, 0.06)' : 'rgba(219, 234, 254, 0.5)';
-                ctx.strokeStyle = isDark ? '#333333' : '#94a3b8';
-                ctx.lineWidth = 1;
-                ctx.strokeRect(mx, my, mw, mh);
-                ctx.fillRect(mx, my, mw, mh);
-            } else if (n.type === 'note') {
-                ctx.fillStyle = isDark ? '#713f12' : '#fef08a';
-                ctx.fillRect(mx, my, mw, mh);
-            } else {
-                ctx.fillStyle = n.bgColor || (isDark ? '#262626' : '#cbd5e1');
-                ctx.fillRect(mx, my, mw, mh);
-            }
-        });
-
-        tableVals.forEach(t => {
-            const sz = getElementRenderSize(t.el);
-            const mx = offsetX + (t.x - minX) * scale;
-            const my = offsetY + (t.y - minY) * scale;
-            const mw = Math.max(2, sz.w * scale);
-            const mh = Math.max(2, sz.h * scale);
-            ctx.fillStyle = isDark ? '#172554' : '#bfdbfe';
-            ctx.fillRect(mx, my, mw, mh);
-        });
-
-        const vmx = offsetX + (vpLeft - minX) * scale;
-        const vmy = offsetY + (vpTop - minY) * scale;
-        const vmw = vpW * scale;
-        const vmh = vpH * scale;
-
-        // The viewport box is drawn into the canvas rather than positioned as
-        // a DOM element, so camera moves never trigger DOM layout/paint here.
         if (!minimapAccentColor) {
             minimapAccentColor = getComputedStyle(minimapCanvas).getPropertyValue('--primary').trim() || '#6366f1';
         }
+
+        // Viewport fill goes underneath so it tints the map without washing out the nodes.
+        const vmx = offsetX + (vpLeft - minX) * scale;
+        const vmy = offsetY + (vpTop - minY) * scale;
         const boxX = Math.max(0, Math.min(cw, vmx));
         const boxY = Math.max(0, Math.min(ch, vmy));
-        const boxW = Math.max(6, Math.min(cw, vmw));
-        const boxH = Math.max(6, Math.min(ch, vmh));
-        ctx.fillStyle = 'rgba(99, 102, 241, 0.18)';
+        const boxW = Math.max(6, Math.min(cw - boxX, vmx + vpW * scale - boxX));
+        const boxH = Math.max(6, Math.min(ch - boxY, vmy + vpH * scale - boxY));
+        ctx.fillStyle = isDark ? 'rgba(129, 140, 248, 0.10)' : 'rgba(99, 102, 241, 0.08)';
         ctx.fillRect(boxX, boxY, boxW, boxH);
+
+        const rects = new Map();
+        const toMap = (item) => {
+            const sz = getElementRenderSize(item.el);
+            return {
+                x: offsetX + (item.x - minX) * scale,
+                y: offsetY + (item.y - minY) * scale,
+                w: Math.max(3, sz.w * scale),
+                h: Math.max(3, sz.h * scale)
+            };
+        };
+        nodeVals.forEach(n => rects.set(n.id, toMap(n)));
+        tableVals.forEach(t => rects.set(t.id, toMap(t)));
+
+        // Connections as thin lines between centres.
+        ctx.strokeStyle = isDark ? 'rgba(148, 163, 184, 0.45)' : 'rgba(100, 116, 139, 0.55)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        connections.forEach(conn => {
+            const a = rects.get(conn.from);
+            const b = rects.get(conn.to);
+            if (!a || !b) return;
+            ctx.moveTo(a.x + a.w / 2, a.y + a.h / 2);
+            ctx.lineTo(b.x + b.w / 2, b.y + b.h / 2);
+        });
+        ctx.stroke();
+
+        // Every shape gets an outline, so white or theme-coloured fills stay visible.
+        const outline = isDark ? 'rgba(203, 213, 225, 0.55)' : 'rgba(71, 85, 105, 0.6)';
+        const drawShape = (r, fill, stroke) => {
+            ctx.fillStyle = fill;
+            ctx.fillRect(r.x, r.y, r.w, r.h);
+            ctx.strokeStyle = stroke;
+            ctx.lineWidth = 1;
+            ctx.strokeRect(r.x + 0.5, r.y + 0.5, Math.max(0, r.w - 1), Math.max(0, r.h - 1));
+        };
+        // Groups first so the nodes inside them draw on top.
+        nodeVals.filter(n => n.type === 'group').forEach(n => {
+            drawShape(rects.get(n.id), isDark ? 'rgba(255, 255, 255, 0.05)' : 'rgba(219, 234, 254, 0.45)', isDark ? 'rgba(148, 163, 184, 0.4)' : 'rgba(148, 163, 184, 0.8)');
+        });
+        nodeVals.filter(n => n.type !== 'group').forEach(n => {
+            const fill = n.type === 'note'
+                ? (isDark ? '#a16207' : '#fde047')
+                : (isDark && (!n.bgColor || /^#f{3}(f{3})?$/i.test(n.bgColor)) ? '#334155' : (n.bgColor || '#ffffff'));
+            drawShape(rects.get(n.id), fill, outline);
+        });
+        tableVals.forEach(t => {
+            drawShape(rects.get(t.id), isDark ? '#1e3a8a' : '#bfdbfe', isDark ? 'rgba(147, 197, 253, 0.6)' : 'rgba(59, 130, 246, 0.6)');
+        });
+
+        // The viewport box is drawn into the canvas rather than positioned as
+        // a DOM element, so camera moves never trigger DOM layout/paint here.
         ctx.strokeStyle = minimapAccentColor;
         ctx.lineWidth = 1.5;
         ctx.strokeRect(boxX + 0.75, boxY + 0.75, Math.max(0, boxW - 1.5), Math.max(0, boxH - 1.5));

@@ -192,8 +192,12 @@ var pendingTableEditContext = null;
 
         let step = 24 * zoom;
         while (step < 12) step *= 2;
-        const fineAlpha = Math.min(1, (step - 12) / 12);
+        // Ease the in-between dots in and out (smoothstep) and shrink them as
+        // they fade, so a density change reads as a gentle dissolve, not a flicker.
+        const fadeT = Math.min(1, Math.max(0, (step - 12) / 12));
+        const fineAlpha = fadeT * fadeT * (3 - 2 * fadeT);
         const dot = Math.min(3, Math.max(1, 1.5 * Math.sqrt(zoom)));
+        const fineDot = dot * (0.55 + 0.45 * fineAlpha);
         const tileCss = step * 2;
         const tileKey = `${step}|${dot}|${dpr}|${gridState.color}`;
         if (tileKey !== gridState.tileKey) {
@@ -214,8 +218,8 @@ var pendingTableEditContext = null;
                 for (const fx of [step / 2, step * 1.5]) {
                     for (const fy of [step / 2, step * 1.5]) {
                         if (fx === step / 2 && fy === step / 2) continue;
-                        tctx.moveTo((fx + dot) * k, fy * k);
-                        tctx.arc(fx * k, fy * k, dot * k, 0, Math.PI * 2);
+                        tctx.moveTo((fx + fineDot) * k, fy * k);
+                        tctx.arc(fx * k, fy * k, fineDot * k, 0, Math.PI * 2);
                     }
                 }
                 tctx.fill();
@@ -270,7 +274,14 @@ var pendingTableEditContext = null;
     function updateTransform() {
         content.style.transform = `translate(${panX}px, ${panY}px) scale(${zoom})`;
         markCameraMoving();
-        scheduleGridPaint();
+        // Paint the dots in the same frame as the content transform: deferring
+        // to the next animation frame made the grid trail the canvas by a frame
+        // during eased zooms, which read as the dots "swimming".
+        if (gridFrameId && typeof window.cancelAnimationFrame === 'function') {
+            window.cancelAnimationFrame(gridFrameId);
+            gridFrameId = 0;
+        }
+        paintGrid();
         scheduleZoomLabelUpdate();
         // Panning/zooming only touches the camera: keep it out of the full
         // diagram autosave and persist it under a tiny per-document key.
@@ -1369,32 +1380,34 @@ var pendingTableEditContext = null;
         const defs = document.createElementNS(ns, 'defs');
         const marker = document.createElementNS(ns, 'marker');
         marker.setAttribute('id', 'arrowhead');
-        marker.setAttribute('viewBox', '0 0 12 12');
-        marker.setAttribute('markerWidth', '6');
-        marker.setAttribute('markerHeight', '6');
-        marker.setAttribute('refX', '11');
-        marker.setAttribute('refY', '6');
+        marker.setAttribute('viewBox', '0 0 10 10');
+        marker.setAttribute('markerWidth', '10');
+        marker.setAttribute('markerHeight', '10');
+        marker.setAttribute('markerUnits', 'userSpaceOnUse');
+        marker.setAttribute('refX', '9.2');
+        marker.setAttribute('refY', '5');
         marker.setAttribute('orient', 'auto');
         const poly = document.createElementNS(ns, 'path');
-        poly.setAttribute('d', 'M2 2.5 L11 6 L2 9.5 L4.2 6 Z');
-        poly.setAttribute('stroke-width', '1');
+        poly.setAttribute('d', 'M1.2 1.4 L9.6 5 L1.2 8.6 Q3.2 5 1.2 1.4 Z');
+        poly.setAttribute('stroke-width', '0.9');
         poly.setAttribute('stroke-linejoin', 'round');
-        poly.setAttribute('fill', isDarkTheme ? '#94a3b8' : '#64748b');
-        poly.setAttribute('stroke', isDarkTheme ? '#94a3b8' : '#64748b');
+        poly.setAttribute('fill', isDarkTheme ? '#7d8799' : '#7c8aa0');
+        poly.setAttribute('stroke', isDarkTheme ? '#7d8799' : '#7c8aa0');
         marker.appendChild(poly);
         defs.appendChild(marker);
 
         const markerDanger = document.createElementNS(ns, 'marker');
         markerDanger.setAttribute('id', 'arrowhead-danger');
-        markerDanger.setAttribute('viewBox', '0 0 12 12');
-        markerDanger.setAttribute('markerWidth', '6');
-        markerDanger.setAttribute('markerHeight', '6');
-        markerDanger.setAttribute('refX', '11');
-        markerDanger.setAttribute('refY', '6');
+        markerDanger.setAttribute('viewBox', '0 0 10 10');
+        markerDanger.setAttribute('markerWidth', '10');
+        markerDanger.setAttribute('markerHeight', '10');
+        markerDanger.setAttribute('markerUnits', 'userSpaceOnUse');
+        markerDanger.setAttribute('refX', '9.2');
+        markerDanger.setAttribute('refY', '5');
         markerDanger.setAttribute('orient', 'auto');
         const polyDanger = document.createElementNS(ns, 'path');
-        polyDanger.setAttribute('d', 'M2 2.5 L11 6 L2 9.5 L4.2 6 Z');
-        polyDanger.setAttribute('stroke-width', '1');
+        polyDanger.setAttribute('d', 'M1.2 1.4 L9.6 5 L1.2 8.6 Q3.2 5 1.2 1.4 Z');
+        polyDanger.setAttribute('stroke-width', '0.9');
         polyDanger.setAttribute('stroke-linejoin', 'round');
         polyDanger.setAttribute('fill', '#f43f5e');
         polyDanger.setAttribute('stroke', '#f43f5e');
@@ -1411,9 +1424,10 @@ var pendingTableEditContext = null;
             const pathD = metrics.pathData || `M ${metrics.start.x} ${metrics.start.y} L ${metrics.end.x} ${metrics.end.y}`;
             path.setAttribute('d', pathD);
             path.setAttribute('fill', 'none');
-            path.setAttribute('stroke', isDep ? '#f43f5e' : (isDarkTheme ? '#94a3b8' : '#64748b'));
-            path.setAttribute('stroke-width', '2');
-            if (isDep) path.setAttribute('stroke-dasharray', '10 7');
+            path.setAttribute('stroke', isDep ? '#f43f5e' : (isDarkTheme ? '#7d8799' : '#7c8aa0'));
+            path.setAttribute('stroke-width', '1.6');
+            path.setAttribute('stroke-linecap', 'round');
+            if (isDep) path.setAttribute('stroke-dasharray', '6 5');
             path.setAttribute('marker-end', isDep ? 'url(#arrowhead-danger)' : 'url(#arrowhead)');
             g.appendChild(path);
 

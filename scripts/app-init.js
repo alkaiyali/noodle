@@ -181,15 +181,12 @@ function fitToolbar() {
     toolbarEl.classList.remove('toolbar-compact', 'toolbar-collapsed', 'toolbar-expanded');
     const available = stackEl.clientWidth;
     const fits = () => !available || toolbarEl.scrollWidth <= available;
-    let collapsed = false;
     if (!fits()) {
         toolbarEl.classList.add('toolbar-compact');
-        if (!fits()) {
-            toolbarEl.classList.add('toolbar-collapsed');
-            collapsed = true;
-        }
+        if (!fits()) toolbarEl.classList.add('toolbar-collapsed');
     }
-    const keepExpanded = expanded && collapsed;
+    // The overflow group stays open across refits until "More" is toggled again.
+    const keepExpanded = expanded;
     toolbarEl.classList.toggle('toolbar-expanded', keepExpanded);
     const moreBtn = document.getElementById('toolbarMoreBtn');
     if (moreBtn) {
@@ -233,9 +230,20 @@ window.addEventListener('resize', () => {
 window.addEventListener('beforeunload', persistAutosaveNow);
 
 function createDefaultStarterGraph() {
-    createNode('start', null, null, null, null, '#ffffff', '#0f172a', false);
+    // Stack the starter pair vertically around the view centre so they never overlap.
+    const centerX = ((window.innerWidth / 2) - panX) / zoom - 60;
+    const centerY = ((window.innerHeight / 2) - panY) / zoom;
+    createNode('start', null, centerX, centerY - 110, null, '#ffffff', '#0f172a', false);
     setTimeout(() => {
-        createNode('process', null, null, null, null, '#ffffff', '#0f172a', false);
+        createNode('process', null, centerX, centerY + 30, null, '#ffffff', '#0f172a', false);
+        // Centre the pill over the box so the starter arrow runs straight down.
+        const startNode = nodes.node_0;
+        const processNode = nodes.node_1;
+        if (startNode && processNode) {
+            const startWidth = getElementRenderSize(startNode.el).w;
+            const processWidth = getElementRenderSize(processNode.el).w;
+            setNodePosition(startNode, processNode.x + (processWidth - startWidth) / 2, startNode.y);
+        }
         connections.push(normalizeConnection({ from: 'node_0', to: 'node_1' }));
         updateVisibility();
         clearSelection();

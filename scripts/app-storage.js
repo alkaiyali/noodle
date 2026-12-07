@@ -357,8 +357,59 @@ function updateDocHeaderUI() {
     }
 }
 
-// Diagrams modal UI
+// Diagram switcher: a dropdown anchored under the header button.
 var diagramsModalEl = null;
+var diagramsMenuCleanup = null;
+
+function formatDiagramEditedTime(timestamp) {
+    const time = timestamp || Date.now();
+    const diff = Math.max(0, Date.now() - time);
+    const minute = 60 * 1000, hour = 60 * minute, day = 24 * hour;
+    if (diff < minute) return 'Edited just now';
+    if (diff < hour) return `Edited ${Math.floor(diff / minute)}m ago`;
+    if (diff < day) return `Edited ${Math.floor(diff / hour)}h ago`;
+    if (diff < 2 * day) return 'Edited yesterday';
+    if (diff < 7 * day) return `Edited ${Math.floor(diff / day)}d ago`;
+    return `Edited ${new Date(time).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}`;
+}
+
+var DIAGRAM_MARK_COLORS = ['#6366f1', '#0ea5e9', '#10b981', '#f59e0b', '#ec4899', '#8b5cf6', '#14b8a6', '#f43f5e'];
+function getDiagramMarkColor(id) {
+    let hash = 0;
+    String(id || '').split('').forEach(ch => { hash = (hash * 31 + ch.charCodeAt(0)) | 0; });
+    return DIAGRAM_MARK_COLORS[Math.abs(hash) % DIAGRAM_MARK_COLORS.length];
+}
+
+function makeMenuIcon(paths) {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('aria-hidden', 'true');
+    paths.forEach(d => {
+        const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+        path.setAttribute('d', d);
+        svg.appendChild(path);
+    });
+    return svg;
+}
+
+var DIAGRAM_MENU_ICONS = {
+    check: ['M20 6 9 17l-5-5'],
+    copy: ['M8 8h11a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H9a1 1 0 0 1-1-1z', 'M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3'],
+    trash: ['M4 7h16', 'M10 11v6', 'M14 11v6', 'M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12', 'M9 7V4h6v3'],
+    plus: ['M12 5v14', 'M5 12h14'],
+    template: ['M4 4h7v7H4z', 'M13 4h7v4h-7z', 'M13 10h7v10h-7z', 'M4 13h7v7H4z'],
+    search: ['M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14z', 'm20 20-4-4']
+};
+
+function positionDiagramsMenu() {
+    if (!diagramsModalEl) return;
+    const anchor = document.getElementById('docMenuBtn');
+    const rect = anchor ? anchor.getBoundingClientRect() : { left: 16, bottom: 60 };
+    const width = diagramsModalEl.offsetWidth;
+    const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8));
+    diagramsModalEl.style.left = `${left}px`;
+    diagramsModalEl.style.top = `${rect.bottom + 8}px`;
+}
 
 async function openDiagramsModal() {
     if (diagramsModalEl && diagramsModalEl.isConnected) {
@@ -375,80 +426,81 @@ async function openDiagramsModal() {
             nodeCount: Object.keys(nodes || {}).length
         });
     }
-
     allDocs.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
 
+    const anchorBtn = document.getElementById('docMenuBtn');
     diagramsModalEl = document.createElement('div');
-    diagramsModalEl.className = 'modal-overlay';
+    diagramsModalEl.className = 'diagrams-menu';
     diagramsModalEl.setAttribute('role', 'dialog');
-    diagramsModalEl.setAttribute('aria-modal', 'true');
-    diagramsModalEl.setAttribute('aria-label', 'Manage Diagrams');
+    diagramsModalEl.setAttribute('aria-label', 'Switch diagram');
 
-    const dialog = document.createElement('div');
-    dialog.className = 'modal-dialog diagrams-dialog';
-
-    const header = document.createElement('div');
-    header.className = 'modal-title';
-    const headerLabel = document.createElement('span');
-    headerLabel.textContent = 'My Diagrams';
-    const headerBtns = document.createElement('div');
-    headerBtns.style.display = 'flex';
-    headerBtns.style.gap = '6px';
-    const newDocBtn = document.createElement('button');
-    newDocBtn.type = 'button';
-    newDocBtn.className = 'modal-btn modal-btn-sm new-doc-btn';
-    newDocBtn.textContent = '+ Blank';
-    const templateDocBtn = document.createElement('button');
-    templateDocBtn.type = 'button';
-    templateDocBtn.className = 'modal-btn modal-btn-sm template-doc-btn';
-    templateDocBtn.textContent = 'Templates';
-    templateDocBtn.addEventListener('click', () => {
+    const switchTo = (doc) => {
         closeDiagramsModal();
-        openTemplatesModal();
-    });
-    headerBtns.appendChild(newDocBtn);
-    headerBtns.appendChild(templateDocBtn);
-    header.appendChild(headerLabel);
-    header.appendChild(headerBtns);
+        if (doc.id !== activeDocumentId) switchDiagram(doc.id);
+    };
+
+    // Search (only worth showing once the list gets long).
+    let searchInput = null;
+    if (allDocs.length > 5) {
+        const searchWrap = document.createElement('label');
+        searchWrap.className = 'diagrams-menu-search';
+        searchWrap.appendChild(makeMenuIcon(DIAGRAM_MENU_ICONS.search));
+        searchInput = document.createElement('input');
+        searchInput.type = 'text';
+        searchInput.placeholder = 'Find a diagram…';
+        searchInput.setAttribute('aria-label', 'Find a diagram');
+        searchWrap.appendChild(searchInput);
+        diagramsModalEl.appendChild(searchWrap);
+    }
+
+    const sectionLabel = document.createElement('div');
+    sectionLabel.className = 'diagrams-menu-label';
+    sectionLabel.textContent = `Diagrams · ${allDocs.length}`;
+    diagramsModalEl.appendChild(sectionLabel);
 
     const list = document.createElement('div');
     list.className = 'diagrams-list';
+    list.setAttribute('role', 'listbox');
 
     allDocs.forEach(doc => {
+        const isActive = doc.id === activeDocumentId;
+        const title = doc.title || 'Untitled';
         const item = document.createElement('div');
-        item.className = `diagram-item${doc.id === activeDocumentId ? ' active' : ''}`;
+        item.className = `diagram-item${isActive ? ' active' : ''}`;
+        item.setAttribute('role', 'option');
+        item.setAttribute('aria-selected', String(isActive));
+        item.dataset.search = title.toLowerCase();
 
         const info = document.createElement('div');
         info.className = 'diagram-info';
         info.setAttribute('role', 'button');
         info.setAttribute('tabindex', '0');
-        info.title = doc.title || 'Untitled';
+        info.title = isActive ? `${title} (current)` : `Open ${title}`;
 
-        const nameRow = document.createElement('div');
+        const mark = document.createElement('span');
+        mark.className = 'diagram-mark';
+        mark.style.setProperty('--mark-color', getDiagramMarkColor(doc.id));
+        mark.textContent = (title.trim()[0] || '?').toUpperCase();
+
+        const text = document.createElement('span');
+        text.className = 'diagram-text';
+        const nameRow = document.createElement('span');
         nameRow.className = 'diagram-name';
-        nameRow.textContent = doc.title || 'Untitled';
-        if (doc.id === activeDocumentId) {
-            const currentBadge = document.createElement('span');
-            currentBadge.className = 'diagram-current';
-            currentBadge.textContent = '(Current)';
-            nameRow.appendChild(currentBadge);
-        }
-
-        const metaRow = document.createElement('div');
+        nameRow.textContent = title;
+        const metaRow = document.createElement('span');
         metaRow.className = 'diagram-meta';
-        metaRow.textContent = `${doc.nodeCount || 0} nodes • ${new Date(doc.updatedAt || Date.now()).toLocaleDateString()}`;
+        const count = doc.nodeCount || 0;
+        metaRow.textContent = `${count} node${count === 1 ? '' : 's'} · ${formatDiagramEditedTime(doc.updatedAt)}`;
+        text.appendChild(nameRow);
+        text.appendChild(metaRow);
 
-        info.appendChild(nameRow);
-        info.appendChild(metaRow);
-        info.addEventListener('click', () => {
-            closeDiagramsModal();
-            if (doc.id !== activeDocumentId) switchDiagram(doc.id);
-        });
+        info.appendChild(mark);
+        info.appendChild(text);
+        info.addEventListener('click', () => switchTo(doc));
         info.addEventListener('keydown', (e) => {
             if (e.key === 'Enter' || e.key === ' ') {
                 e.preventDefault();
-                closeDiagramsModal();
-                if (doc.id !== activeDocumentId) switchDiagram(doc.id);
+                switchTo(doc);
             }
         });
 
@@ -457,66 +509,135 @@ async function openDiagramsModal() {
 
         const dupBtn = document.createElement('button');
         dupBtn.type = 'button';
-        dupBtn.className = 'modal-btn modal-btn-sm';
-        dupBtn.textContent = 'Copy';
-        dupBtn.title = 'Duplicate diagram';
+        dupBtn.className = 'diagram-action-btn';
+        dupBtn.title = 'Duplicate';
+        dupBtn.setAttribute('aria-label', `Duplicate ${title}`);
+        dupBtn.appendChild(makeMenuIcon(DIAGRAM_MENU_ICONS.copy));
         dupBtn.addEventListener('click', async (e) => {
             e.stopPropagation();
             closeDiagramsModal();
             if (doc.id !== activeDocumentId) await switchDiagram(doc.id);
             await duplicateCurrentDiagram();
         });
-
-        const delBtn = document.createElement('button');
-        delBtn.type = 'button';
-        delBtn.className = 'modal-btn modal-btn-sm danger-btn';
-        delBtn.textContent = 'Del';
-        delBtn.title = 'Delete diagram';
-        delBtn.addEventListener('click', async (e) => {
-            e.stopPropagation();
-            if (confirm(`Delete "${doc.title}"?`)) {
-                await deleteDiagram(doc.id);
-                closeDiagramsModal();
-                openDiagramsModal();
-            }
-        });
-
         actions.appendChild(dupBtn);
-        if (allDocs.length > 1) actions.appendChild(delBtn);
+
+        if (allDocs.length > 1) {
+            const delBtn = document.createElement('button');
+            delBtn.type = 'button';
+            delBtn.className = 'diagram-action-btn danger';
+            delBtn.title = 'Delete';
+            delBtn.setAttribute('aria-label', `Delete ${title}`);
+            delBtn.appendChild(makeMenuIcon(DIAGRAM_MENU_ICONS.trash));
+            delBtn.addEventListener('click', async (e) => {
+                e.stopPropagation();
+                if (confirm(`Delete "${title}"?`)) {
+                    await deleteDiagram(doc.id);
+                    closeDiagramsModal();
+                    openDiagramsModal();
+                }
+            });
+            actions.appendChild(delBtn);
+        }
 
         item.appendChild(info);
         item.appendChild(actions);
+        if (isActive) {
+            const check = document.createElement('span');
+            check.className = 'diagram-check';
+            check.appendChild(makeMenuIcon(DIAGRAM_MENU_ICONS.check));
+            item.appendChild(check);
+        }
         list.appendChild(item);
     });
+    diagramsModalEl.appendChild(list);
+
+    const empty = document.createElement('div');
+    empty.className = 'diagrams-menu-empty';
+    empty.textContent = 'No diagrams match.';
+    empty.hidden = true;
+    diagramsModalEl.appendChild(empty);
+
+    if (searchInput) {
+        searchInput.addEventListener('input', () => {
+            const query = searchInput.value.trim().toLowerCase();
+            let shown = 0;
+            list.querySelectorAll('.diagram-item').forEach(item => {
+                const match = !query || item.dataset.search.includes(query);
+                item.hidden = !match;
+                if (match) shown++;
+            });
+            empty.hidden = shown > 0;
+        });
+    }
 
     const footer = document.createElement('div');
-    footer.className = 'modal-actions';
-    const closeBtn = document.createElement('button');
-    closeBtn.className = 'modal-btn modal-btn-primary';
-    closeBtn.type = 'button';
-    closeBtn.textContent = 'Done';
-    closeBtn.addEventListener('click', closeDiagramsModal);
-    footer.appendChild(closeBtn);
-
-    newDocBtn.addEventListener('click', async () => {
+    footer.className = 'diagrams-menu-footer';
+    const makeFooterItem = (label, icon, className, onClick) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = `diagrams-menu-action ${className}`;
+        btn.appendChild(makeMenuIcon(icon));
+        const span = document.createElement('span');
+        span.textContent = label;
+        btn.appendChild(span);
+        btn.addEventListener('click', onClick);
+        footer.appendChild(btn);
+        return btn;
+    };
+    makeFooterItem('New blank diagram', DIAGRAM_MENU_ICONS.plus, 'new-doc-btn', async () => {
         closeDiagramsModal();
         const title = prompt('Enter diagram name:', 'Untitled Diagram');
         if (title !== null) await createNewDiagram(title);
     });
-
-    dialog.appendChild(header);
-    dialog.appendChild(list);
-    dialog.appendChild(footer);
-    diagramsModalEl.appendChild(dialog);
-    document.body.appendChild(diagramsModalEl);
-
-    diagramsModalEl.addEventListener('pointerdown', (e) => {
-        if (e.target === diagramsModalEl) closeDiagramsModal();
+    makeFooterItem('Start from a template', DIAGRAM_MENU_ICONS.template, 'template-doc-btn', () => {
+        closeDiagramsModal();
+        openTemplatesModal();
     });
+    diagramsModalEl.appendChild(footer);
+
+    document.body.appendChild(diagramsModalEl);
+    positionDiagramsMenu();
+    if (anchorBtn) {
+        anchorBtn.setAttribute('aria-expanded', 'true');
+        anchorBtn.classList.add('active');
+    }
+
+    const onPointerDown = (e) => {
+        if (!diagramsModalEl) return;
+        if (diagramsModalEl.contains(e.target)) return;
+        // The header button toggles the menu itself.
+        if (anchorBtn && anchorBtn.contains(e.target)) return;
+        closeDiagramsModal();
+    };
+    const onKeyDown = (e) => {
+        if (e.key === 'Escape') {
+            e.stopPropagation();
+            closeDiagramsModal();
+            if (anchorBtn) anchorBtn.focus();
+        }
+    };
+    document.addEventListener('pointerdown', onPointerDown, true);
+    document.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('resize', positionDiagramsMenu);
+    diagramsMenuCleanup = () => {
+        document.removeEventListener('pointerdown', onPointerDown, true);
+        document.removeEventListener('keydown', onKeyDown, true);
+        window.removeEventListener('resize', positionDiagramsMenu);
+        if (anchorBtn) {
+            anchorBtn.setAttribute('aria-expanded', 'false');
+            anchorBtn.classList.remove('active');
+        }
+    };
+
+    // Focus the menu itself so Tab moves into it without a ring on the current row.
+    diagramsModalEl.tabIndex = -1;
+    if (searchInput) searchInput.focus();
+    else diagramsModalEl.focus({ preventScroll: true });
 }
 
 function closeDiagramsModal() {
-    if (!diagramsModalEl || !diagramsModalEl.isConnected) return;
+    if (diagramsMenuCleanup) { diagramsMenuCleanup(); diagramsMenuCleanup = null; }
+    if (!diagramsModalEl || !diagramsModalEl.isConnected) { diagramsModalEl = null; return; }
     diagramsModalEl.remove();
     diagramsModalEl = null;
 }
