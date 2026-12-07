@@ -122,7 +122,8 @@ var pendingTableEditContext = null;
     var zoomLabelTimer = null;
     // Viewport size is cached (refreshed by invalidateGridSize on resize) so a
     // camera frame never forces a layout read.
-    var gridState = { width: 0, height: 0, dpr: 0, color: '', tile: null, tileKey: '', pattern: null };
+    var gridState = { width: 0, height: 0, dpr: 0, color: '', tile: null, tileKey: '', pattern: null, level: NaN, levelTime: 0 };
+    var GRID_FADE_MS = 180;
 
     // Promote the content to its own compositor layer while the camera is
     // moving so the browser scales a bitmap instead of re-rasterizing every
@@ -170,9 +171,9 @@ var pendingTableEditContext = null;
     // The dot grid is one pattern fill on a viewport-sized canvas: a single
     // 2x-spacing tile (one coarse dot + three fine dots on the same lattice)
     // is rebuilt only when zoom changes, and panning just shifts the pattern.
-    // Every coarse dot coincides with a fine-lattice point. The fine dots fade
-    // out as their spacing shrinks from 24px to 12px, where the coarse layer
-    // takes over, so doubling the spacing never pops.
+    // Every coarse dot coincides with a fine-lattice point. When the spacing
+    // doubles or halves, the in-between dots fade over GRID_FADE_MS, so the
+    // change never pops and the grid is uniform whenever the camera is still.
     function paintGrid() {
         if (!bgGrid || typeof bgGrid.getContext !== 'function') return;
         const ctx = bgGrid.getContext('2d');
@@ -190,12 +191,34 @@ var pendingTableEditContext = null;
             gridState.color = getComputedStyle(bgGrid).getPropertyValue('--grid-color').trim() || '#cbd5e1';
         }
 
-        let step = 24 * zoom;
-        while (step < 12) step *= 2;
-        // Ease the in-between dots in and out (smoothstep) and shrink them as
-        // they fade, so a density change reads as a gentle dissolve, not a flicker.
-        const fadeT = Math.min(1, Math.max(0, (step - 12) / 12));
+        // Target density level: spacing 24*zoom, doubled n times until >= 12px.
+        let targetLevel = 0;
+        for (let s = 24 * zoom; s < 12; s *= 2) targetLevel++;
+        // The displayed level eases toward the target over time (not with zoom),
+        // so at rest every dot is identical and a density change is a brief
+        // dissolve. Level d draws the lattice at 24*zoom*2^floor(d) with its
+        // in-between dots at alpha 1-frac(d); an integer d is a uniform grid.
+        const now = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+        const canAnimate = typeof window.requestAnimationFrame === 'function';
+        let level = gridState.level;
+        if (!canAnimate || !Number.isFinite(level)) {
+            level = targetLevel;
+        } else {
+            // Never fade across more than one level at once.
+            level = Math.min(targetLevel + 1, Math.max(targetLevel - 1, level));
+            const dt = Math.min(32, Math.max(0, now - (gridState.levelTime || now)));
+            const delta = dt / GRID_FADE_MS;
+            level = level < targetLevel ? Math.min(targetLevel, level + delta) : Math.max(targetLevel, level - delta);
+        }
+        gridState.level = level;
+        gridState.levelTime = now;
+        const baseLevel = Math.floor(level);
+        const frac = level - baseLevel;
+        const step = 24 * zoom * Math.pow(2, baseLevel);
+        const fadeT = 1 - frac;
+        // Smoothstep the alpha and shrink fading dots slightly.
         const fineAlpha = fadeT * fadeT * (3 - 2 * fadeT);
+        if (level !== targetLevel) scheduleGridPaint();
         const dot = Math.min(3, Math.max(1, 1.5 * Math.sqrt(zoom)));
         const fineDot = dot * (0.55 + 0.45 * fineAlpha);
         const tileCss = step * 2;
