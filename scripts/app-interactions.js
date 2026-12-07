@@ -64,6 +64,8 @@
     // Ctrl/Cmd + wheel zoom: accumulate a target zoom and ease toward it over a
     // few frames (anchored at the cursor) instead of jumping per wheel notch.
     const wheelZoom = { target: 1, anchorX: 0, anchorY: 0, frame: 0, applied: null };
+    const pinchGesture = { total: 0, active: false, lastTime: 0 };
+    const PINCH_DEAD_ZONE = 6;
 
     function stepWheelZoom() {
         wheelZoom.frame = 0;
@@ -88,9 +90,20 @@
             // Trackpad pinch (and precision scrolling) arrives as a fast stream of
             // small pixel deltas: follow the fingers directly with a higher gain
             // instead of easing, which feels sluggish and laggy for pinches.
+            // Touchpads also report a slight finger spread during a two-finger pan
+            // as a tiny pinch: ignore a gesture until its total pinch passes a
+            // small dead zone, so panning doesn't jitter the zoom.
             if (e.deltaMode === 0 && Math.abs(delta) < 50) {
                 if (wheelZoom.frame) { cancelAnimationFrame(wheelZoom.frame); wheelZoom.frame = 0; }
-                const newZoom = clampZoomValue(zoom * Math.exp(-delta * 0.01));
+                const now = performance.now();
+                if (now - pinchGesture.lastTime > 200) { pinchGesture.total = 0; pinchGesture.active = false; }
+                pinchGesture.lastTime = now;
+                if (!pinchGesture.active) {
+                    pinchGesture.total += delta;
+                    if (Math.abs(pinchGesture.total) < PINCH_DEAD_ZONE) return;
+                    pinchGesture.active = true;
+                }
+                const newZoom = clampZoomValue(zoom * Math.exp(-delta * 0.006));
                 panX = e.clientX - (e.clientX - panX) * (newZoom / zoom);
                 panY = e.clientY - (e.clientY - panY) * (newZoom / zoom);
                 zoom = newZoom;
