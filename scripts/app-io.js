@@ -21,7 +21,17 @@
     function importJSONText(rawText) {
         try {
             const data = JSON.parse(rawText);
-            restoreGraphPayload(data);
+            // Validate BEFORE restoring: restoreGraphPayload clears the
+            // canvas, so a wrong-shaped payload must be rejected here while
+            // the current diagram is still intact.
+            if (typeof sanitizeGraphPayload === 'function' && !sanitizeGraphPayload(data)) {
+                showToast('Invalid diagram data: expected an object with nodes and connections arrays.', 'error');
+                return false;
+            }
+            if (restoreGraphPayload(data) === false) {
+                showToast('Invalid diagram data: expected an object with nodes and connections arrays.', 'error');
+                return false;
+            }
             return true;
         } catch (err) {
             showToast('Invalid JSON: could not import the pasted data.', 'error');
@@ -157,6 +167,20 @@
             const lines = rawText.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
             const createdNodeMap = {};
             const parsedConns = [];
+
+            // Pre-scan WITHOUT touching the canvas: the live graph is only
+            // cleared once at least one parseable node/connection line was
+            // found, so pasting ordinary prose can't wipe the diagram.
+            const hasParseableLine = lines.some(line => {
+                if (/^(flowchart|graph)\b/i.test(line)) return false;
+                if (/^subgraph\b/i.test(line) || /^end\b/i.test(line)) return false;
+                return /^([a-zA-Z0-9_-]+)\s*(?:(--|-.))\s*(?:\|([^|]+)\||"([^"]+)"|'([^']+)')?\s*(?:(-->|\.->|->))\s*([a-zA-Z0-9_-]+)/.test(line)
+                    || /^([a-zA-Z0-9_-]+)\s*(?:(\(\[|\[\(|\[|\{|>))(.*?)(?:\)\]|\]\)|\]|\}|\))$/.test(line);
+            });
+            if (!hasParseableLine) {
+                showToast('No Mermaid flowchart syntax found in the pasted text — diagram unchanged.', 'error');
+                return false;
+            }
 
             Object.keys(nodes).forEach(id => {
                 if (nodes[id]?.el?.parentNode) nodes[id].el.parentNode.removeChild(nodes[id].el);

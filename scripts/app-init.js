@@ -231,25 +231,38 @@ window.addEventListener('resize', () => {
 window.addEventListener('beforeunload', persistAutosaveNow);
 
 function createDefaultStarterGraph() {
+    // Start from a truly empty canvas: this runs for brand-new documents and
+    // for documents with no stored data, where the previous diagram may
+    // still be on screen and must not be merged into the new one.
+    Object.values(nodes).forEach(n => n.el.remove());
+    Object.values(tables).forEach(table => table.el.remove());
+    nodes = Object.create(null);
+    tables = Object.create(null);
+    connections = [];
+    collapsedSequenceNodes = new Set();
+    collapsedDependencyNodes = new Set();
+    nodeIdCounter = 0;
+    tableIdCounter = 0;
     // Stack the starter pair vertically around the view centre so they never overlap.
     const centerX = ((window.innerWidth / 2) - panX) / zoom - 60;
     const centerY = ((window.innerHeight / 2) - panY) / zoom;
-    createNode('start', null, centerX, centerY - 110, null, '#ffffff', '#0f172a', false);
+    const startId = createNode('start', null, centerX, centerY - 110, null, '#ffffff', '#0f172a', false);
     setTimeout(() => {
-        createNode('process', null, centerX, centerY + 30, null, '#ffffff', '#0f172a', false);
+        const processId = createNode('process', null, centerX, centerY + 30, null, '#ffffff', '#0f172a', false);
         // Centre the pill over the box so the starter arrow runs straight down.
-        const startNode = nodes.node_0;
-        const processNode = nodes.node_1;
+        const startNode = nodes[startId];
+        const processNode = nodes[processId];
         if (startNode && processNode) {
             const startWidth = getElementRenderSize(startNode.el).w;
             const processWidth = getElementRenderSize(processNode.el).w;
             setNodePosition(startNode, processNode.x + (processWidth - startWidth) / 2, startNode.y);
         }
-        connections.push(normalizeConnection({ from: 'node_0', to: 'node_1' }));
+        connections.push(normalizeConnection({ from: startId, to: processId }));
         updateVisibility();
         clearSelection();
         resetSessionHistory();
         saveHistoryState();
+        if (typeof scheduleAutosave === 'function') scheduleAutosave();
     }, 50);
 }
 

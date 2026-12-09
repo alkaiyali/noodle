@@ -153,6 +153,7 @@
     function applyColor(property, hexCode) {
         selectedNodes.forEach(id => {
             const node = nodes[id];
+            if (!node) return;
             node[property] = hexCode;
             applyNodeAppearance(node);
         });

@@ -11,6 +11,78 @@
     var LONG_PRESS_MOVE_THRESHOLD_PX = 12;
     var nudgeHistoryPending = false;
     var nudgeHistoryClearTimer = null;
+
+    // Drag tracking for DRAG_NODE / DRAG_TABLE. Movement is measured
+    // CUMULATIVELY from pointer-down (not per-event deltas, which let slow
+    // drags move the node without ever crossing the drag threshold), and
+    // grid snap is applied to the absolute target so slow drags don't have
+    // each small step snapped back to the start line.
+    var dragPointerStart = null;
+    var dragLastAppliedPoint = null;
+    var dragStartSnapBounds = null;
+    var dragLastTargetDelta = { dx: 0, dy: 0 };
+
+    function beginDragTracking(e) {
+        dragPointerStart = { x: e.clientX, y: e.clientY };
+        dragLastAppliedPoint = { x: e.clientX, y: e.clientY };
+        dragStartSnapBounds = getSelectionSnapBounds();
+        dragLastTargetDelta = { dx: 0, dy: 0 };
+        lastPoint = { x: e.clientX, y: e.clientY };
+    }
+
+    function resetDragTracking() {
+        dragPointerStart = null;
+        dragLastAppliedPoint = null;
+        dragStartSnapBounds = null;
+        dragLastTargetDelta = { dx: 0, dy: 0 };
+    }
+
+    // Applies pointer movement for an in-progress node/table drag. Returns
+    // true when the drag is active (threshold crossed). Sub-threshold
+    // movement is NOT applied and is folded into the first applied step.
+    function applyDragMovement(e) {
+        if (!dragPointerStart || !dragLastAppliedPoint) beginDragTracking(e);
+        const cumClientDx = e.clientX - dragPointerStart.x;
+        const cumClientDy = e.clientY - dragPointerStart.y;
+        if (!isDragging && Math.abs(cumClientDx) <= 2 && Math.abs(cumClientDy) <= 2) return false;
+        if (!isDragging) {
+            isDragging = true;
+            clearTextSelection();
+        }
+        const cumDx = cumClientDx / zoom;
+        const cumDy = cumClientDy / zoom;
+        let targetDx = cumDx;
+        let targetDy = cumDy;
+        if (isSnapToGridEnabled() && dragStartSnapBounds && !isPointOverDeleteBar(e.clientX, e.clientY)) {
+            const nextLeft = dragStartSnapBounds.left + targetDx;
+            targetDx += Math.round(nextLeft / SNAP_GRID_SIZE) * SNAP_GRID_SIZE - nextLeft;
+            const nextTop = dragStartSnapBounds.top + targetDy;
+            targetDy += Math.round(nextTop / SNAP_GRID_SIZE) * SNAP_GRID_SIZE - nextTop;
+        }
+        const dx = targetDx - dragLastTargetDelta.dx;
+        const dy = targetDy - dragLastTargetDelta.dy;
+        dragLastTargetDelta = { dx: targetDx, dy: targetDy };
+        dragLastAppliedPoint = { x: e.clientX, y: e.clientY };
+        lastPoint = { x: e.clientX, y: e.clientY };
+        if (dx || dy) moveDraggedSelection(dx, dy);
+        return true;
+    }
+
+    // Arrow-key nudge bursts record ONE history snapshot, taken AFTER the
+    // burst (plus final group-membership sync), so undo/redo step exactly
+    // over the nudged position instead of overshooting it.
+    function finalizeNudgeMove() {
+        if (!nudgeHistoryPending) return;
+        nudgeHistoryPending = false;
+        if (nudgeHistoryClearTimer) {
+            clearTimeout(nudgeHistoryClearTimer);
+            nudgeHistoryClearTimer = null;
+        }
+        if (typeof syncAllNodeGroupMembership === 'function') {
+            syncAllNodeGroupMembership({ autosave: false });
+        }
+        saveHistoryState();
+    }
     var renderedConnectionGroups = [];
     // Matches both the SVG connection group and its HTML label; both carry data-connection-index.
     var CONNECTION_HIT_SELECTOR = '.connection-group, .connection-label';
@@ -139,6 +211,10 @@
     function clearNodeSelection() {
         selectedNodes.forEach(id => { if (nodes[id]) nodes[id].el.classList.remove('selected'); });
         selectedNodes.clear();
+        // Sweep orphaned .selected classes: nodes hidden by collapse are
+        // removed from the set in updateVisibility without losing the class,
+        // and iterating the (now empty) set above would miss them forever.
+        document.querySelectorAll('.node.selected').forEach(el => el.classList.remove('selected'));
     }
 
     function getSelectedConnectionEntries() {
@@ -186,7 +262,9 @@
     }
 
     function clampZoomValue(nextZoom) {
-        return Math.min(Math.max(nextZoom, 0.2), 3);
+        const zoomValue = Number(nextZoom);
+        if (!Number.isFinite(zoomValue)) return 1;
+        return Math.min(Math.max(zoomValue, 0.2), 3);
     }
 
     function trackActivePointer(e) {
@@ -580,14 +658,14 @@
     }
 
     function getConnectionEndpoint(endpointId) {
-        if (nodes[endpointId]) return nodes[endpointId];
-        if (tables[endpointId]) return tables[endpointId];
+        if (Object.hasOwn(nodes, endpointId)) return nodes[endpointId];
+        if (Object.hasOwn(tables, endpointId)) return tables[endpointId];
         return null;
     }
 
     function isConnectableEndpoint(endpointId) {
-        if (nodes[endpointId]) return nodes[endpointId].type !== 'floatingText';
-        return Boolean(tables[endpointId]);
+        if (Object.hasOwn(nodes, endpointId)) return nodes[endpointId].type !== 'floatingText';
+        return Object.hasOwn(tables, endpointId);
     }
 
     function getSelectedConnection() {
@@ -1144,6 +1222,7 @@
 
     function moveDraggedSelection(dx, dy) {
         let movedNode = false;
+        let movedTable = false;
 
         getDraggedNodeIds().forEach(id => {
             const node = nodes[id];
@@ -1156,11 +1235,12 @@
             const table = tables[id];
             if (!table) return;
             setTablePosition(table, table.x + dx, table.y + dy);
+            movedTable = true;
         });
 
-        if (movedNode) {
+        if (movedNode || movedTable) {
             drawConnections();
-            if (typeof updateQuickAddHandles === 'function') updateQuickAddHandles();
+            if (movedNode && typeof updateQuickAddHandles === 'function') updateQuickAddHandles();
         }
     }
 
@@ -1294,7 +1374,7 @@
             dragStartNodePosition = (selectedNodes.size === 1 && selectedTableIds.size === 0)
                 ? { x: nodes[Array.from(selectedNodes)[0]]?.x, y: nodes[Array.from(selectedNodes)[0]]?.y }
                 : null;
-            lastPoint = { x: e.clientX, y: e.clientY };
+            beginDragTracking(e);
             e.currentTarget.setPointerCapture(e.pointerId);
         }
     }
@@ -1341,19 +1421,8 @@
             selectionBoxUI.style.height = `${Math.abs(e.clientY - startPoint.y)}px`;
             syncMarqueeSelection(selectionBoxUI.getBoundingClientRect());
         } else if (currentMode === 'DRAG_NODE') {
-            if (Math.abs(e.clientX - lastPoint.x) > 2 || Math.abs(e.clientY - lastPoint.y) > 2) {
-                isDragging = true;
-                clearTextSelection();
-            }
-            const rawDx = (e.clientX - lastPoint.x) / zoom; const rawDy = (e.clientY - lastPoint.y) / zoom;
-            if (isDragging && !isPointOverDeleteBar(e.clientX, e.clientY)) {
-                const snapResult = computeSnapGuides(rawDx, rawDy);
-                moveDraggedSelection(snapResult.dx, snapResult.dy);
-            } else {
-                moveDraggedSelection(rawDx, rawDy);
-            }
+            applyDragMovement(e);
             if (isDragging) updateDeleteDropZoneState(true, isPointOverDeleteBar(e.clientX, e.clientY));
-            lastPoint = { x: e.clientX, y: e.clientY };
         } else if (currentMode === 'RESIZE_NODE' && activeNodeResize?.pointerId === e.pointerId) {
             clearDeleteDropZoneState();
             let nextWidth = activeNodeResize.startWidth + ((e.clientX - activeNodeResize.startClientX) / zoom);
@@ -1377,20 +1446,8 @@
                 clearTextSelection();
             }
         } else if (currentMode === 'DRAG_TABLE') {
-            if (Math.abs(e.clientX - lastPoint.x) > 2 || Math.abs(e.clientY - lastPoint.y) > 2) {
-                isDragging = true;
-                clearTextSelection();
-            }
-            const rawDx = (e.clientX - lastPoint.x) / zoom;
-            const rawDy = (e.clientY - lastPoint.y) / zoom;
-            if (isDragging && !isPointOverDeleteBar(e.clientX, e.clientY)) {
-                const snapResult = computeSnapGuides(rawDx, rawDy);
-                moveDraggedSelection(snapResult.dx, snapResult.dy);
-            } else {
-                moveDraggedSelection(rawDx, rawDy);
-            }
+            applyDragMovement(e);
             if (isDragging) updateDeleteDropZoneState(true, isPointOverDeleteBar(e.clientX, e.clientY));
-            lastPoint = { x: e.clientX, y: e.clientY };
         } else if (currentMode === 'DRAG_TABLE_STRUCTURE') {
             clearDeleteDropZoneState();
             if (Math.abs(e.clientX - lastPoint.x) > 2 || Math.abs(e.clientY - lastPoint.y) > 2) {
@@ -1482,24 +1539,55 @@
         }
         if (activePointers.size === 0) {
             currentMode = 'IDLE';
+            resetDragTracking();
             setCanvasSelectionSuppressed(false);
             if (!enteredEditing && completedMode !== 'IDLE') clearTextSelection();
         }
     });
 
+    // Shared teardown for pointercancel / window blur: an OS interruption
+    // must not leave a mode active with no button held (ghost dragging on
+    // the next hover). Movement already applied is committed like a
+    // pointerup minus delete/swap/edit side effects.
+    function teardownInterruptedDragState() {
+        const mode = currentMode;
+        const shouldCommitMove = isDragging && (mode === 'DRAG_NODE' || mode === 'DRAG_TABLE');
+        const shouldCommitResize = mode === 'RESIZE_NODE' && activeNodeResize?.didResize;
+        if (shouldCommitMove || shouldCommitResize) {
+            if (typeof syncAllNodeGroupMembership === 'function') {
+                syncAllNodeGroupMembership({ autosave: false });
+            }
+            saveHistoryState();
+        }
+        if (mode === 'SELECT') selectionBoxUI.style.display = 'none';
+        if (mode === 'PAN') viewport.classList.remove('is-panning');
+        if (mode === 'CONNECT_DRAG') clearConnectPreview();
+        if (mode === 'DRAG_TABLE_STRUCTURE' && typeof finishTableStructureDrag === 'function') {
+            // Just drop the preview/rows state without a history commit;
+            // finishTableStructureDrag on pointerup handles real drops.
+            if (typeof cancelTableStructureDrag === 'function') cancelTableStructureDrag();
+        }
+        activeNodeResize = null;
+        currentMode = 'IDLE';
+        isDragging = false;
+        pendingNodeEditId = null;
+        pendingTableEditContext = null;
+        resetDragTracking();
+        activePointers.clear();
+        setCanvasSelectionSuppressed(false);
+        clearDeleteDropZoneState();
+    }
+
     window.addEventListener('pointercancel', (e) => {
         cancelLongPress(e.pointerId);
-        activePointers.delete(e.pointerId);
-        if (currentMode === 'GESTURE') endTouchGesture();
-        if (activeNodeResize?.pointerId === e.pointerId) {
-            activeNodeResize = null;
-            currentMode = 'IDLE';
-            isDragging = false;
-            setCanvasSelectionSuppressed(false);
-        }
-        pendingTableEditContext = null;
         finishToolbarItemDrag(e, { cancelled: true });
-        clearDeleteDropZoneState();
+        if (currentMode === 'GESTURE') {
+            activePointers.delete(e.pointerId);
+            endTouchGesture();
+            clearDeleteDropZoneState();
+            return;
+        }
+        teardownInterruptedDragState();
     });
 
     function openContextMenuAtTarget(target, clientX, clientY) {
@@ -1756,6 +1844,9 @@
             hideContextMenu();
             hideSaveMenu();
             hideAlignMenu();
+            hideLayoutMenu();
+            if (isConnectMode) toggleConnectMode();
+            clearSelection();
             return;
         }
 
@@ -1816,13 +1907,6 @@
         if (isCmd && key === 'a') { e.preventDefault(); selectAllCanvasItems(); }
         if (isCmd && key === 'f') { e.preventDefault(); openCanvasSearch(); return; }
         if (isCmd && key === 's') { e.preventDefault(); exportJSON(); return; }
-        if (e.key === 'Escape') {
-            hideContextMenu();
-            hideSaveMenu();
-            hideAlignMenu();
-            clearSelection();
-            return;
-        }
         if (['arrowup', 'arrowdown', 'arrowleft', 'arrowright'].includes(key)) {
             const hasSelection = selectedNodes.size > 0 || selectedTableIds.size > 0;
             if (hasSelection) {
@@ -1837,19 +1921,21 @@
                 if (key === 'arrowup') dy = -step;
                 if (key === 'arrowdown') dy = step;
 
-                if (!nudgeHistoryPending) {
-                    saveHistoryState();
-                    nudgeHistoryPending = true;
-                }
+                // History is recorded when the burst ENDS (finalizeNudgeMove
+                // on keyup / debounce), not before the first step — saving
+                // beforehand snapshot the pre-move state and made undo
+                // overshoot past it.
+                nudgeHistoryPending = true;
                 if (nudgeHistoryClearTimer) {
                     clearTimeout(nudgeHistoryClearTimer);
                 }
                 nudgeHistoryClearTimer = setTimeout(function () {
-                    nudgeHistoryPending = false;
-                    nudgeHistoryClearTimer = null;
+                    finalizeNudgeMove();
                 }, 500);
 
-                selectedNodes.forEach(function (id) {
+                // Expand groups/collapsed descendants like a mouse drag, so
+                // nudging a group moves its children with it.
+                getDraggedNodeIds().forEach(function (id) {
                     var node = nodes[id];
                     if (!node) return;
                     var newX = node.x + dx;
@@ -1888,17 +1974,14 @@
             viewport.classList.remove('space-panning', 'is-panning');
         }
         if (['arrowup', 'arrowdown', 'arrowleft', 'arrowright'].includes(e.key.toLowerCase())) {
-            if (nudgeHistoryClearTimer) {
-                clearTimeout(nudgeHistoryClearTimer);
-                nudgeHistoryClearTimer = null;
-            }
-            nudgeHistoryPending = false;
+            finalizeNudgeMove();
         }
     });
 
     window.addEventListener('blur', () => {
         isSpacePressed = false;
         viewport.classList.remove('space-panning', 'is-panning');
+        teardownInterruptedDragState();
     });
 
     window.addEventListener('paste', (e) => {
@@ -2073,11 +2156,11 @@
                 connections = connections.filter(c => c.from !== id && c.to !== id);
                 collapsedSequenceNodes.delete(id);
                 collapsedDependencyNodes.delete(id);
-                nodes[id].el.remove(); delete nodes[id];
+                nodes[id]?.el.remove(); delete nodes[id];
             });
             tableIdsToDelete.forEach(id => {
                 connections = connections.filter(c => c.from !== id && c.to !== id);
-                tables[id].el.remove();
+                tables[id]?.el.remove();
                 delete tables[id];
             });
             clearSelection(); updateVisibility(); saveHistoryState();
@@ -2555,7 +2638,7 @@
             if (c.label && c.label.toLowerCase().includes(trimmed)) {
                 const metrics = getConnectionRenderMetrics(idx);
                 if (metrics) {
-                    canvasSearchMatches.push({ type: 'conn', index: idx, x: metrics.labelX, y: metrics.labelY, w: 60, h: 20 });
+                    canvasSearchMatches.push({ type: 'conn', index: idx, connection: c, x: metrics.labelX, y: metrics.labelY, w: 60, h: 20 });
                 }
             }
         });
@@ -2580,21 +2663,52 @@
         focusSearchMatch(currentMatchIndex);
     }
 
+    function isSearchMatchStale(match) {
+        if (!match) return true;
+        if (match.type === 'node') return !Object.hasOwn(nodes, match.id);
+        if (match.type === 'table') return !Object.hasOwn(tables, match.id);
+        if (match.type === 'conn') {
+            if (match.connection) return connections[match.index] !== match.connection;
+            return !Number.isInteger(match.index) || match.index < 0 || match.index >= connections.length;
+        }
+        return true;
+    }
+
     function focusSearchMatch(index) {
+        // Matches snapshot ids/elements/indexes at search time. Prune any
+        // whose target was deleted since (re-adding a dead id to the
+        // selection crashes Delete/applyColor downstream).
+        if (canvasSearchMatches.some(isSearchMatchStale)) {
+            canvasSearchMatches = canvasSearchMatches.filter(m => !isSearchMatchStale(m));
+            const countEl = canvasSearchEl?.querySelector('.canvas-search-count');
+            if (!canvasSearchMatches.length) {
+                clearSelection();
+                currentMatchIndex = -1;
+                if (countEl) countEl.textContent = '0/0';
+                return;
+            }
+            index = Math.min(Math.max(0, index), canvasSearchMatches.length - 1);
+            currentMatchIndex = index;
+            if (countEl) countEl.textContent = `${index + 1}/${canvasSearchMatches.length}`;
+        }
         const match = canvasSearchMatches[index];
         if (!match) return;
 
         clearSelection();
         document.querySelectorAll('.search-highlight-active').forEach(el => el.classList.remove('search-highlight-active'));
 
-        if (match.el) {
-            match.el.classList.add('search-highlight-active');
+        // Resolve against the LIVE object, not the snapshot element.
+        const liveEl = match.type === 'node' ? nodes[match.id]?.el
+            : match.type === 'table' ? tables[match.id]?.el
+            : null;
+        if (liveEl) {
+            liveEl.classList.add('search-highlight-active');
             if (match.type === 'node') {
                 selectedNodes.add(match.id);
-                match.el.classList.add('selected');
+                liveEl.classList.add('selected');
             } else if (match.type === 'table') {
                 selectedTableIds.add(match.id);
-                match.el.classList.add('selected');
+                liveEl.classList.add('selected');
             }
         } else if (match.type === 'conn') {
             selectedConnectionIndexes.add(match.index);
@@ -2603,8 +2717,21 @@
         drawConnections();
         updateToolbarColors();
 
-        const targetCenterX = match.x + (match.w || 0) / 2;
-        const targetCenterY = match.y + (match.h || 0) / 2;
+        let targetX = match.x, targetY = match.y, targetW = match.w || 0, targetH = match.h || 0;
+        if (match.type === 'node' && nodes[match.id]) {
+            const node = nodes[match.id];
+            const size = getElementRenderSize(node.el);
+            targetX = node.x; targetY = node.y; targetW = size.w; targetH = size.h;
+        } else if (match.type === 'table' && tables[match.id]) {
+            const table = tables[match.id];
+            const size = getElementRenderSize(table.el);
+            targetX = table.x; targetY = table.y; targetW = size.w; targetH = size.h;
+        } else if (match.type === 'conn') {
+            const metrics = getConnectionRenderMetrics(match.index);
+            if (metrics) { targetX = metrics.labelX; targetY = metrics.labelY; }
+        }
+        const targetCenterX = targetX + targetW / 2;
+        const targetCenterY = targetY + targetH / 2;
         panX = (viewport.clientWidth / 2) - targetCenterX * zoom;
         panY = (viewport.clientHeight / 2) - targetCenterY * zoom;
         updateTransform();

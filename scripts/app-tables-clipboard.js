@@ -63,9 +63,56 @@
     function parseTableClipboardMatrix(text = '') {
         const normalizedText = String(text ?? '').replace(/\r\n?/g, '\n');
         if (!normalizedText) return [];
-        const rows = normalizedText.split('\n');
-        if (rows.length > 1 && rows[rows.length - 1] === '') rows.pop();
-        return rows.map(row => row.split('\t'));
+        // Spreadsheet TSV quotes fields containing tabs/newlines/quotes
+        // (with "" escapes). Parse with quote-state tracking — a quote is
+        // special only at field start — so embedded separators survive
+        // instead of splitting into spurious rows/cells.
+        const rows = [];
+        let row = [];
+        let field = '';
+        let inQuotes = false;
+        let atFieldStart = true;
+        for (let index = 0; index < normalizedText.length; index += 1) {
+            const character = normalizedText[index];
+            if (inQuotes) {
+                if (character === '"') {
+                    if (normalizedText[index + 1] === '"') {
+                        field += '"';
+                        index += 1;
+                    } else {
+                        inQuotes = false;
+                    }
+                } else {
+                    field += character;
+                }
+                continue;
+            }
+            if (atFieldStart && character === '"') {
+                inQuotes = true;
+                atFieldStart = false;
+                continue;
+            }
+            if (character === '\t') {
+                row.push(field);
+                field = '';
+                atFieldStart = true;
+                continue;
+            }
+            if (character === '\n') {
+                row.push(field);
+                rows.push(row);
+                row = [];
+                field = '';
+                atFieldStart = true;
+                continue;
+            }
+            field += character;
+            atFieldStart = false;
+        }
+        row.push(field);
+        rows.push(row);
+        if (rows.length > 1 && rows[rows.length - 1].length === 1 && rows[rows.length - 1][0] === '') rows.pop();
+        return rows;
     }
 
     function buildPastedTableCellData(text = '', cellData = '') {
@@ -112,7 +159,8 @@
     }
 
     function isMarkdownTableDividerCell(value = '') {
-        return /^:?-{3,}:?$/.test(String(value ?? '').trim());
+        // GFM allows one or more hyphens in the divider row.
+        return /^:?-+:?$/.test(String(value ?? '').trim());
     }
 
     function buildMarkdownTableImportedCellData(text = '') {
@@ -132,7 +180,7 @@
 
         const headerCells = splitMarkdownTableCells(lines[0]);
         const dividerCells = splitMarkdownTableCells(lines[1]);
-        if (headerCells.length < 2 || dividerCells.length !== headerCells.length || !dividerCells.every(isMarkdownTableDividerCell)) return null;
+        if (headerCells.length < 1 || dividerCells.length !== headerCells.length || !dividerCells.every(isMarkdownTableDividerCell)) return null;
 
         const bodyLines = lines.slice(2);
         if (bodyLines.some(line => !line.includes('|'))) return null;

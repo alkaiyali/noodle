@@ -170,7 +170,10 @@
         }
 
         const menuInput = menuEl.querySelector('.table-filter-menu-input');
-        if (menuInput) {
+        // Don't rewrite the input while the user is typing in it: the stored
+        // value is trimmed/collapsed, which would eat trailing spaces
+        // mid-sentence ("hello " + "world" -> "helloworld").
+        if (menuInput && document.activeElement !== menuInput) {
             menuInput.value = filters[tableData.openFilterIndex] || '';
         }
         menuEl.hidden = false;

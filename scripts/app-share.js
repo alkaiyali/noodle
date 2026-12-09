@@ -167,6 +167,24 @@ var SHARE_NODE_TYPES_DECODE = {
 var SHARE_DEFAULT_BG = '#ffffff';
 var SHARE_DEFAULT_FG = '#0f172a';
 
+// Per-type defaults (mirrors createNode in app-nodes.js). A color equal to
+// the GLOBAL default above must still be encoded for types whose own default
+// differs, or it would silently change on the receiving side.
+var SHARE_NODE_DEFAULT_COLORS = {
+    group: { bg: '#eff6ff', fg: SHARE_DEFAULT_FG },
+    note: { bg: '#fef9c3', fg: '#713f12' },
+    floatingText: { bg: 'transparent', fg: SHARE_DEFAULT_FG }
+};
+
+function shareDefaultColors(type) {
+    return SHARE_NODE_DEFAULT_COLORS[type] || { bg: SHARE_DEFAULT_BG, fg: SHARE_DEFAULT_FG };
+}
+
+function shareNumRaw(value, fallback) {
+    const num = Number(value);
+    return Number.isFinite(num) ? num : fallback;
+}
+
 function shareNum(value, fallback) {
     const num = Number(value);
     return Number.isFinite(num) ? Math.round(num) : fallback;
@@ -180,6 +198,7 @@ function shareTrimmed(arr) {
 function compactShareNode(n) {
     if (!n || typeof n.id === 'undefined') return null;
     const content = n.html ? String(n.html) : String(n.text || '');
+    const defaults = shareDefaultColors(n.type);
     const arr = [
         String(n.id),
         SHARE_NODE_TYPES_ENCODE[n.type] || String(n.type || 'process'),
@@ -187,8 +206,8 @@ function compactShareNode(n) {
         shareNum(n.y, 0),
         content || null,
         n.html ? 1 : null,
-        n.bgColor && n.bgColor !== SHARE_DEFAULT_BG ? String(n.bgColor) : null,
-        n.textColor && n.textColor !== SHARE_DEFAULT_FG ? String(n.textColor) : null,
+        n.bgColor && n.bgColor !== defaults.bg ? String(n.bgColor) : null,
+        n.textColor && n.textColor !== defaults.fg ? String(n.textColor) : null,
         n.width != null ? shareNum(n.width, null) : null,
         n.height != null ? shareNum(n.height, null) : null,
         n.parentGroupId ? String(n.parentGroupId) : null,
@@ -231,10 +250,12 @@ function compactGraphForShare(data) {
     const tables = (Array.isArray(data.tables) ? data.tables : []).map(compactShareTable).filter(Boolean);
     if (tables.length) compact.b = tables;
     if (data.camera && (data.camera.panX || data.camera.panY || data.camera.zoom !== 1)) {
-        compact.cam = [shareNum(data.camera.panX, 0), shareNum(data.camera.panY, 0), Number(data.camera.zoom) || 1];
+        compact.cam = [shareNumRaw(data.camera.panX, 0), shareNumRaw(data.camera.panY, 0), Number(data.camera.zoom) || 1];
     }
-    const cs = (Array.isArray(data.collapsedSequenceNodes) ? data.collapsedSequenceNodes : []).filter(id => typeof id === 'string');
-    const cd = (Array.isArray(data.collapsedDependencyNodes) ? data.collapsedDependencyNodes : []).filter(id => typeof id === 'string');
+    // Legacy payloads carry only collapsedNodes (fully-collapsed = in both sets).
+    const legacyCollapsed = (Array.isArray(data.collapsedNodes) ? data.collapsedNodes : []).filter(id => typeof id === 'string');
+    const cs = [...new Set([...(Array.isArray(data.collapsedSequenceNodes) ? data.collapsedSequenceNodes : []), ...legacyCollapsed].filter(id => typeof id === 'string'))];
+    const cd = [...new Set([...(Array.isArray(data.collapsedDependencyNodes) ? data.collapsedDependencyNodes : []), ...legacyCollapsed].filter(id => typeof id === 'string'))];
     if (cs.length) compact.cs = cs;
     if (cd.length) compact.cd = cd;
     return compact;
@@ -360,7 +381,10 @@ function buildShareUrl(encodedToken) {
 function clearShareTokenFromUrl() {
     try {
         const loc = window.location;
-        const clean = loc.pathname + (loc.search || '');
+        const params = new URLSearchParams(loc.search || '');
+        params.delete(SHARE_HASH_KEY);
+        const query = params.toString();
+        const clean = loc.pathname + (query ? `?${query}` : '');
         window.history?.replaceState(null, '', clean);
     } catch (err) {}
 }
@@ -443,13 +467,39 @@ async function loadSharedGraphFromUrl(options = {}) {
     const data = parsed.data;
     const title = parsed.title;
     const cleanTitle = String(title || '').trim().slice(0, 120);
-    if (cleanTitle && typeof updateDocHeaderUI === 'function') {
+    if (typeof restoreGraphPayload !== 'function') return false;
+    // Never overwrite the recipient's current document with the shared one:
+    // save it, store the shared diagram as a new document, and switch to it.
+    const canCreateDocument = typeof putDiagramInDB === 'function'
+        && typeof getGraphExportPayload === 'function'
+        && typeof saveActiveDiagramState === 'function';
+    if (canCreateDocument) {
+        try { await saveActiveDiagramState(getGraphExportPayload()); } catch (err) {}
+        const newId = 'doc_' + Date.now();
+        const newDoc = {
+            id: newId,
+            title: cleanTitle || 'Shared Diagram',
+            createdAt: Date.now(),
+            updatedAt: Date.now(),
+            nodeCount: Array.isArray(data.nodes) ? data.nodes.length : 0,
+            data: { ...data, docId: newId }
+        };
+        const stored = await putDiagramInDB(newDoc);
+        if (stored !== false) {
+            activeDocumentId = newId;
+            activeDocumentTitle = newDoc.title;
+            try { knownDocUpdatedAt = Number(newDoc.updatedAt) || 0; } catch (err) {}
+            try { window.sessionStorage?.setItem(ACTIVE_DOC_KEY, newId); } catch (err) {}
+            if (typeof updateDocHeaderUI === 'function') {
+                try { updateDocHeaderUI(); } catch (err) {}
+            }
+        }
+    } else if (cleanTitle && typeof updateDocHeaderUI === 'function') {
         try {
             activeDocumentTitle = cleanTitle;
             updateDocHeaderUI();
         } catch (err) {}
     }
-    if (typeof restoreGraphPayload !== 'function') return false;
     // A shared link carries the sender's viewport; ignore any locally stored
     // camera for this document and stamp it as the current camera afterwards.
     restoreGraphPayload(data, true, { applyStoredCamera: false });

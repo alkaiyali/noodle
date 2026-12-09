@@ -1,7 +1,7 @@
 'use strict';
 
 // Bump on precache changes so old caches are purged on activate.
-var CACHE = 'noodle-v22';
+var CACHE = 'noodle-v23';
 
 // On local dev hosts let every request hit the network so CSS/JS edits show
 // up on the next reload instead of one reload late (stale-while-revalidate).

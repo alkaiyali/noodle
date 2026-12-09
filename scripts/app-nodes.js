@@ -386,6 +386,9 @@
         const x = presetX !== null ? presetX : ((window.innerWidth / 2) - panX) / zoom - 60 + (Math.random() * 40 - 20);
         const y = presetY !== null ? presetY : ((window.innerHeight / 3) - panY) / zoom + (Math.random() * 40 - 20);
         
+        // A preset id that already exists replaces its element instead of
+        // orphaning the old one in the DOM (duplicate ids in crafted payloads).
+        if (Object.hasOwn(nodes, id) && nodes[id]?.el) nodes[id].el.remove();
         nodes[id] = {
             id,
             el: nodeEl,
@@ -604,7 +607,7 @@ function pruneCollapsedNodeState() {
         });
         Object.keys(nodes).forEach(id => {
             const node = nodes[id];
-            if (hidden.has(id)) { node.el.style.display = 'none'; if (selectedNodes.has(id)) selectedNodes.delete(id); } 
+            if (hidden.has(id)) { node.el.style.display = 'none'; if (selectedNodes.has(id)) selectedNodes.delete(id); node.el.classList.remove('selected'); }
             else { node.el.style.display = 'flex'; }
             const btn = node.el.querySelector('.collapse-btn');
             const hasChildren = getChildIdsFromIndex(index, id).length > 0;

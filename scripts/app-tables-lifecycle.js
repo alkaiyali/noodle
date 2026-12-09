@@ -20,6 +20,32 @@
         return true;
     }
 
+    // Inserts already-sanitized HTML at the current selection inside an
+    // editing cell (execCommand-free fallback for the paste handler).
+    function insertSanitizedHtmlIntoCell(cell, html) {
+        const selection = window.getSelection();
+        if (!cell || !selection || !selection.rangeCount) return false;
+        const range = selection.getRangeAt(0);
+        if (!cell.contains(range.commonAncestorContainer)) return false;
+        try {
+            range.deleteContents();
+            const template = document.createElement('template');
+            template.innerHTML = html;
+            const lastNode = template.content.lastChild;
+            range.insertNode(template.content);
+            if (lastNode) {
+                const after = document.createRange();
+                after.setStartAfter(lastNode);
+                after.collapse(true);
+                selection.removeAllRanges();
+                selection.addRange(after);
+            }
+            return true;
+        } catch (err) {
+            return false;
+        }
+    }
+
     function setTablePosition(tableOrId, x, y) {
         const tableData = typeof tableOrId === 'string' ? tables[tableOrId] : tableOrId;
         if (!tableData) return;
@@ -44,6 +70,9 @@
     function serializeTable(tableOrId, extra = {}) {
         const tableData = typeof tableOrId === 'string' ? tables[tableOrId] : tableOrId;
         if (!tableData) return null;
+        // Capture a still-debounced filter keystroke so an autosave/share
+        // triggered right after typing doesn't persist the previous value.
+        flushTableFilterDebounce(tableData.id);
         syncTableFilterState(tableData);
         syncTableSortState(tableData);
         return {
@@ -66,7 +95,7 @@
 
     function getNextTableIdCounter(tableData = []) {
         return tableData.reduce((maxId, table) => {
-            const num = parseInt(String(table.id || '').split('_')[1], 10);
+            const num = parseInt(String(table?.id || '').split('_')[1], 10);
             return Number.isNaN(num) ? maxId : Math.max(maxId, num + 1);
         }, 0);
     }
@@ -80,6 +109,7 @@
         const x = presetX !== null ? presetX : ((window.innerWidth / 2) - panX) / zoom - 140 + (Math.random() * 40 - 20);
         const y = presetY !== null ? presetY : ((window.innerHeight / 3) - panY) / zoom + (Math.random() * 40 - 20);
 
+        if (Object.hasOwn(tables, id) && tables[id]?.el) tables[id].el.remove();
         tables[id] = {
             id,
             el: tableEl,
@@ -236,10 +266,32 @@ tableEl.addEventListener('input', (e) => {
                 applyMarkdownTableMatrix(id, markdownMatrix, { recordHistory: true });
                 return;
             }
-            if (!/[\t\r\n]/.test(clipboardText)) return;
+            if (/[\t\r\n]/.test(clipboardText)) {
+                e.preventDefault();
+                e.stopPropagation();
+                applyTableClipboardText(id, getTableCellContext(id, cell, { scope: 'cell' }), clipboardText, { recordHistory: true });
+                return;
+            }
+            // Single-line paste: never let the browser's default paste insert
+            // raw clipboard text/html into the live editing cell (handlers in
+            // it would fire before the cell is sanitized on finish). Always
+            // intercept and insert only sanitized HTML or plain text.
             e.preventDefault();
             e.stopPropagation();
-            applyTableClipboardText(id, getTableCellContext(id, cell, { scope: 'cell' }), clipboardText, { recordHistory: true });
+            const clipboardHtml = e.clipboardData?.getData('text/html') || '';
+            const sanitizedHtml = clipboardHtml ? sanitizeRichTextHTML(clipboardHtml, { allowTables: false }) : '';
+            let inserted = false;
+            if (sanitizedHtml && typeof document.execCommand === 'function') {
+                try { inserted = !!document.execCommand('insertHTML', false, sanitizedHtml); } catch (err) {}
+            }
+            if (!inserted && sanitizedHtml) inserted = insertSanitizedHtmlIntoCell(cell, sanitizedHtml);
+            if (!inserted && clipboardText) {
+                if (typeof document.execCommand === 'function') {
+                    try { inserted = !!document.execCommand('insertText', false, clipboardText); } catch (err) {}
+                }
+                if (!inserted) inserted = insertSanitizedHtmlIntoCell(cell, escapeHTML(clipboardText));
+            }
+            if (inserted) cell.dispatchEvent(new Event('input', { bubbles: true }));
         });
         tableEl.addEventListener('contextmenu', (e) => {
             e.preventDefault();

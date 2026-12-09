@@ -1,6 +1,6 @@
 // Canvas tables, table selection, and row/column editing helpers.
 
-var tables = {};
+var tables = Object.create(null);
 var selectedTableIds = new Set();
 var tableIdCounter = 0;
 var editingTableId = null;
@@ -161,11 +161,48 @@ var activeTableSummaryMenu = null;
         const bodyRows = Array.from(tableEl.querySelectorAll('tbody tr'));
         const summaryRowEl = bodyRows.find(isTableSummaryRowElement) || null;
         const sourceBodyRows = (bodyRows.length ? bodyRows : allRows.slice(1)).filter(row => !isTableSummaryRowElement(row));
-        const columnCount = Math.max(1, ...allRows.map(row => Array.from(row.children).filter(cell => cell.matches('th, td')).length));
+        const orderedRows = [headerRow, ...sourceBodyRows.filter(row => row !== headerRow)];
 
+        // Expand colspan/rowspan positionally into a dense matrix (covered
+        // slots become empty placeholder cells) so column alignment survives
+        // the span-less cell model instead of shifting cells left.
+        const rowspanCarry = new Map(); // columnIndex -> rows still covered from above
+        const denseRows = [];
+        let columnCount = 1;
+        orderedRows.forEach(rowEl => {
+            const dense = [];
+            const ensureSlot = (index) => { while (dense.length <= index) dense.push(createEmptyTableCellData()); };
+            let col = 0;
+            Array.from(rowEl?.children || []).filter(cell => cell.matches('th, td')).forEach(cellEl => {
+                while (rowspanCarry.has(col)) { ensureSlot(col); col += 1; }
+                const colspan = Math.max(1, Math.min(8, parseInt(cellEl.getAttribute('colspan') || '1', 10) || 1));
+                const rowspan = Math.max(1, Math.min(8, parseInt(cellEl.getAttribute('rowspan') || '1', 10) || 1));
+                ensureSlot(col + colspan - 1);
+                dense[col] = extractTableCellData(cellEl);
+                for (let covered = col + 1; covered < col + colspan; covered += 1) dense[covered] = createEmptyTableCellData();
+                if (rowspan > 1) {
+                    for (let covered = col; covered < col + colspan; covered += 1) {
+                        rowspanCarry.set(covered, Math.max(rowspanCarry.get(covered) || 0, rowspan));
+                    }
+                }
+                col += colspan;
+            });
+            let maxCarryCol = -1;
+            rowspanCarry.forEach((remaining, carryCol) => { if (remaining > 1) maxCarryCol = Math.max(maxCarryCol, carryCol); });
+            while (col <= maxCarryCol) { ensureSlot(col); col += 1; }
+            columnCount = Math.max(columnCount, dense.length);
+            denseRows.push(dense);
+            rowspanCarry.forEach((remaining, carryCol) => {
+                if (remaining <= 1) rowspanCarry.delete(carryCol);
+                else rowspanCarry.set(carryCol, remaining - 1);
+            });
+        });
+
+        const padRow = (dense) => Array.from({ length: columnCount }, (_, index) => dense[index] || createEmptyTableCellData());
+        const bodyDenseRows = denseRows.slice(1);
         return {
-            header: getTableRowCellData(headerRow, columnCount),
-            rows: (sourceBodyRows.length ? sourceBodyRows : [null]).map(row => row ? getTableRowCellData(row, columnCount) : Array.from({ length: columnCount }, () => createEmptyTableCellData())),
+            header: padRow(denseRows[0] || []),
+            rows: (bodyDenseRows.length ? bodyDenseRows : [[]]).map(padRow),
             summaryFunction: getTableSummaryFunctionFromRowElement(summaryRowEl)
         };
     }
@@ -445,7 +482,16 @@ var activeTableSummaryMenu = null;
         let candidate = String(text ?? '').trim();
         if (!candidate) return null;
 
-        candidate = candidate.replace(/\s+/g, '').replace(/,/g, '');
+        candidate = candidate.replace(/\s+/g, '');
+        // Commas are either thousands grouping ("1,234" -> 1234) or a decimal
+        // separator ("1,5" -> 1.5). Only strip commas that form valid
+        // thousands groups; a lone non-grouping comma is a decimal point.
+        const unsignedCandidate = candidate.replace(/^[+-]/, '').replace(/^\(/, '').replace(/\)$/, '').replace(/^[$€£¥₹₩₪₽₫฿₴₦₱₲₵₡₭₮₸₺₼₾]+/, '').replace(/[$€£¥₹₩₪₽₫฿₴₦₱₲₵₡₭₮₸₺₼₾]+$/, '').replace(/%$/, '');
+        if (candidate.includes(',') && !candidate.includes('.') && !/^\d{1,3}(,\d{3})+$/.test(unsignedCandidate)) {
+            candidate = candidate.replace(',', '.');
+        } else {
+            candidate = candidate.replace(/,/g, '');
+        }
         let sign = 1;
         if (/^\(.*\)$/.test(candidate)) {
             sign = -1;

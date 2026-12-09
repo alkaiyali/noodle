@@ -239,7 +239,8 @@
         }
         setActiveTableContext(tableId, cell, { scope: cell ? 'cell' : 'table' });
         currentMode = 'DRAG_TABLE';
-        lastPoint = { x: e.clientX, y: e.clientY };
+        if (typeof beginDragTracking === 'function') beginDragTracking(e);
+        else lastPoint = { x: e.clientX, y: e.clientY };
         e.currentTarget.setPointerCapture(e.pointerId);
     }
 
@@ -811,10 +812,16 @@
         }
 
         if (normalizedAction === 'duplicate-row') {
-            const sourceRow = matrix.rows[context.rowIndex];
-            if (!Array.isArray(sourceRow)) return false;
-            const insertIndex = Math.min(matrix.rows.length, context.rowIndex + 1);
-            matrix.rows.splice(insertIndex, 0, cloneTableRowData(sourceRow, matrix.header.length));
+            const [rowStart, rowEnd] = getTableContextRowRange(context);
+            const copyStart = Math.max(0, Math.min(rowStart, matrix.rows.length - 1));
+            const copyEnd = Math.max(copyStart, Math.min(rowEnd, matrix.rows.length - 1));
+            if (!Array.isArray(matrix.rows[copyStart])) return false;
+            const copies = [];
+            for (let rowIndex = copyStart; rowIndex <= copyEnd; rowIndex += 1) {
+                copies.push(cloneTableRowData(matrix.rows[rowIndex], matrix.header.length));
+            }
+            const insertIndex = copyEnd + 1;
+            matrix.rows.splice(insertIndex, 0, ...copies);
             nextSortState = null;
             nextContext = {
                 tableId: context.tableId,
@@ -826,15 +833,26 @@
         }
 
         if (normalizedAction === 'duplicate-column') {
-            const sourceHeaderCell = matrix.header[context.colIndex];
-            if (typeof sourceHeaderCell === 'undefined') return false;
-            const insertIndex = Math.min(matrix.header.length, context.colIndex + 1);
-            matrix.header.splice(insertIndex, 0, cloneTableCellData(sourceHeaderCell));
+            const [colStart, colEnd] = getTableContextColumnRange(context);
+            const copyStart = Math.max(0, Math.min(colStart, matrix.header.length - 1));
+            const copyEnd = Math.max(copyStart, Math.min(colEnd, matrix.header.length - 1));
+            if (typeof matrix.header[copyStart] === 'undefined') return false;
+            const copyCount = copyEnd - copyStart + 1;
+            const insertIndex = copyEnd + 1;
+            const headerCopies = [];
+            for (let colIndex = copyStart; colIndex <= copyEnd; colIndex += 1) {
+                headerCopies.push(cloneTableCellData(matrix.header[colIndex]));
+            }
+            matrix.header.splice(insertIndex, 0, ...headerCopies);
             matrix.rows.forEach(row => {
-                row.splice(insertIndex, 0, cloneTableCellData(row[context.colIndex] || createEmptyTableCellData()));
+                const rowCopies = [];
+                for (let colIndex = copyStart; colIndex <= copyEnd; colIndex += 1) {
+                    rowCopies.push(cloneTableCellData(row[colIndex] || createEmptyTableCellData()));
+                }
+                row.splice(insertIndex, 0, ...rowCopies);
             });
-            filters.splice(insertIndex, 0, '');
-            if (nextSortState && insertIndex <= nextSortState.columnIndex) nextSortState.columnIndex += 1;
+            filters.splice(insertIndex, 0, ...Array.from({ length: copyCount }, () => ''));
+            if (nextSortState && insertIndex <= nextSortState.columnIndex) nextSortState.columnIndex += copyCount;
             nextContext = {
                 tableId: context.tableId,
                 scope: context.scope === 'cell' ? 'cell' : 'column',
@@ -861,19 +879,29 @@
         }
 
         if (normalizedAction === 'delete-column') {
-            matrix.header.splice(context.colIndex, 1);
-            matrix.rows.forEach(row => row.splice(context.colIndex, 1));
-            filters.splice(context.colIndex, 1);
-            if (nextSortState) {
-                if (nextSortState.columnIndex === context.colIndex) nextSortState = null;
-                else if (context.colIndex < nextSortState.columnIndex) nextSortState.columnIndex -= 1;
+            const [colStart, colEnd] = getTableContextColumnRange(context);
+            const deleteStart = Math.max(0, Math.min(colStart, matrix.header.length - 1));
+            let deleteEnd = Math.max(deleteStart, Math.min(colEnd, matrix.header.length - 1));
+            // Never delete every column through a range delete.
+            if (deleteStart === 0 && deleteEnd === matrix.header.length - 1) {
+                deleteEnd = Math.max(deleteStart, matrix.header.length - 2);
+            }
+            const deletedCount = (deleteEnd - deleteStart) + 1;
+            if (deletedCount < matrix.header.length) {
+                matrix.header.splice(deleteStart, deletedCount);
+                matrix.rows.forEach(row => row.splice(deleteStart, deletedCount));
+                filters.splice(deleteStart, deletedCount);
+                if (nextSortState) {
+                    if (nextSortState.columnIndex >= deleteStart && nextSortState.columnIndex <= deleteEnd) nextSortState = null;
+                    else if (nextSortState.columnIndex > deleteEnd) nextSortState.columnIndex -= deletedCount;
+                }
             }
             nextContext = {
                 tableId: context.tableId,
                 scope: context.scope === 'cell' ? 'cell' : 'column',
                 section: context.scope === 'cell' ? context.section : 'head',
                 rowIndex: context.scope === 'cell' ? context.rowIndex : 0,
-                colIndex: Math.max(0, Math.min(context.colIndex, matrix.header.length - 1))
+                colIndex: Math.max(0, Math.min(deleteStart, matrix.header.length - 1))
             };
         }
 

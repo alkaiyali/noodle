@@ -14,7 +14,8 @@ var aiState = {
     messages: [],
     busy: false,
     abortController: null,
-    refMap: {}
+    refMap: {},
+    revertButtons: []
 };
 
 function getAIKey() {
@@ -775,6 +776,7 @@ function resetAIChat() {
     if (aiState.busy) aiState.abortController?.abort();
     aiState.messages = [];
     aiState.refMap = {};
+    aiState.revertButtons = [];
     const { messages, suggestions } = getAIElements();
     if (messages) messages.innerHTML = '';
     if (suggestions) suggestions.hidden = false;
@@ -791,6 +793,10 @@ async function runAIAgentTurn(userText) {
         return;
     }
 
+    // A new turn supersedes earlier turns' revert buttons: restoring an
+    // older snapshot would silently drop this turn's and later edits.
+    (aiState.revertButtons || []).forEach(button => { button.disabled = true; });
+    aiState.revertButtons = [];
     aiState.busy = true;
     aiState.abortController = new AbortController();
     updateAIComposerState();
@@ -859,7 +865,17 @@ async function runAIAgentTurn(userText) {
         revertBtn.type = 'button';
         revertBtn.className = 'ai-revert-btn';
         revertBtn.textContent = 'Revert these changes';
+        // Fingerprint of the graph as this turn left it. The snapshot is
+        // only safe to restore while the graph still matches exactly —
+        // otherwise reverting would silently wipe later manual edits.
+        const graphFingerprint = JSON.stringify(getPersistedGraphData());
         revertBtn.addEventListener('click', () => {
+            if (JSON.stringify(getPersistedGraphData()) !== graphFingerprint) {
+                revertBtn.disabled = true;
+                revertBtn.textContent = 'Revert unavailable';
+                showToast('The graph changed since that reply, so it can\'t be reverted safely. Use Undo (Ctrl+Z) to step back instead.', 'error', 6000);
+                return;
+            }
             restoreGraphState(JSON.parse(startSnapshot));
             saveHistoryState();
             revertBtn.disabled = true;
@@ -868,6 +884,7 @@ async function runAIAgentTurn(userText) {
             aiState.messages.push({ role: 'assistant', content: 'Understood — those changes were reverted.' });
         });
         revertRow.appendChild(revertBtn);
+        aiState.revertButtons.push(revertBtn);
     }
 }
 

@@ -14,6 +14,12 @@ var dbInstance = null;
 // never complete out of order (last call always wins).
 var storageWriteQueue = Promise.resolve();
 
+// updatedAt of the active document as last loaded/saved by THIS tab. Used to
+// refuse overwriting a newer record written by another tab (see
+// saveActiveDiagramState).
+var knownDocUpdatedAt = 0;
+var crossTabConflictDocId = null;
+
 function queueStorageWrite(task) {
     storageWriteQueue = storageWriteQueue.then(task, task);
     return storageWriteQueue;
@@ -84,7 +90,11 @@ function openDiagramsDB() {
 
 async function initDocumentStorage() {
     initStorageSync();
-    const savedActiveId = window.localStorage?.getItem(ACTIVE_DOC_KEY);
+    // Per-tab choice (sessionStorage) wins over the origin-global key so two
+    // tabs on different documents don't retarget each other's reloads.
+    let savedActiveId = null;
+    try { savedActiveId = window.sessionStorage?.getItem(ACTIVE_DOC_KEY); } catch (e) {}
+    if (!savedActiveId) savedActiveId = window.localStorage?.getItem(ACTIVE_DOC_KEY);
     if (savedActiveId) activeDocumentId = savedActiveId;
 
     const db = await openDiagramsDB();
@@ -114,10 +124,12 @@ async function initDocumentStorage() {
         await putDiagramInDB(initialDoc);
         activeDocumentId = 'default';
         activeDocumentTitle = initialDoc.title;
+        knownDocUpdatedAt = Number(initialDoc.updatedAt) || 0;
     } else {
         const found = allDocs.find(d => d.id === activeDocumentId) || allDocs[0];
         activeDocumentId = found.id;
         activeDocumentTitle = found.title || 'Untitled Diagram';
+        knownDocUpdatedAt = Number(found.updatedAt) || 0;
     }
 
     updateDocHeaderUI();
@@ -215,7 +227,7 @@ function deleteDiagramFromDB(id) {
 }
 
 async function saveActiveDiagramState(payload) {
-    if (!payload) return;
+    if (!payload) return false;
     const nodeCount = Array.isArray(payload.nodes) ? payload.nodes.length : 0;
     const doc = {
         id: activeDocumentId,
@@ -224,11 +236,32 @@ async function saveActiveDiagramState(payload) {
         nodeCount,
         data: payload
     };
-    await queueStorageWrite(() => putDiagramInDB(doc));
+    // Cross-tab guard: if the stored record is newer than what this tab last
+    // loaded/saved, another tab wrote it — refuse to clobber their edits.
+    if (knownDocUpdatedAt > 0) {
+        try {
+            const existing = await getDiagramFromDB(doc.id);
+            if (existing && Number(existing.updatedAt) > knownDocUpdatedAt) {
+                crossTabConflictDocId = doc.id;
+                if (typeof setAutosaveStatus === 'function') setAutosaveStatus('Not saved — changed in another tab');
+                if (typeof showToast === 'function') {
+                    showToast('This diagram changed in another tab. Reload the page to load the latest version — this tab will not overwrite it.', 'error', 8000);
+                }
+                return false;
+            }
+        } catch (e) {}
+    }
+    const ok = await queueStorageWrite(() => putDiagramInDB(doc));
+    if (ok === false) return false;
+    knownDocUpdatedAt = doc.updatedAt;
+    crossTabConflictDocId = null;
+    // Per-tab only: writing the origin-global active-doc key on every save
+    // would retarget other tabs' reloads to whichever document saved last.
     try {
-        window.localStorage?.setItem(ACTIVE_DOC_KEY, activeDocumentId);
+        window.sessionStorage?.setItem(ACTIVE_DOC_KEY, doc.id);
     } catch (e) {}
-    notifyStorageSyncSaved(activeDocumentId);
+    notifyStorageSyncSaved(doc.id);
+    return true;
 }
 
 // IndexedDB is the source of truth on boot; the localStorage mirror is only a
@@ -237,14 +270,34 @@ async function restoreActiveDocumentFromStore() {
     if (typeof getDiagramFromDB !== 'function' || typeof restoreGraphPayload !== 'function') return false;
     const doc = await getDiagramFromDB(activeDocumentId);
     if (!doc || !doc.data || !Array.isArray(doc.data.nodes) || !Array.isArray(doc.data.connections)) return false;
+    knownDocUpdatedAt = Number(doc.updatedAt) || 0;
+    // The localStorage mirror is written synchronously on unload while the
+    // IndexedDB write is queued and may not finish before teardown, so the
+    // mirror can be newer than the stored record. Prefer whichever is newer.
+    try {
+        const mirrorKey = typeof AUTO_SAVE_STORAGE_KEY === 'string' ? AUTO_SAVE_STORAGE_KEY : null;
+        const rawMirror = mirrorKey ? window.localStorage?.getItem(mirrorKey) : null;
+        if (rawMirror) {
+            const mirror = JSON.parse(rawMirror);
+            const mirrorAt = Number(mirror?.camera?.at) || 0;
+            const mirrorDocMatches = !mirror?.docId || mirror.docId === activeDocumentId;
+            if (mirrorAt > knownDocUpdatedAt && mirrorDocMatches
+                && Array.isArray(mirror.nodes) && Array.isArray(mirror.connections)) {
+                knownDocUpdatedAt = mirrorAt;
+                restoreGraphPayload(mirror, true);
+                return true;
+            }
+        }
+    } catch (e) {}
     restoreGraphPayload(doc.data, true);
     return true;
 }
 
-async function switchDiagram(id) {
+async function switchDiagram(id, options = {}) {
     if (id === activeDocumentId) return;
-    // Save current diagram first
-    if (typeof getGraphExportPayload === 'function') {
+    // Save current diagram first (skipped when switching away from a deleted
+    // document, whose record must not be resurrected by this save).
+    if (options.saveCurrent !== false && typeof getGraphExportPayload === 'function') {
         await saveActiveDiagramState(getGraphExportPayload());
     }
 
@@ -256,14 +309,17 @@ async function switchDiagram(id) {
 
     activeDocumentId = doc.id;
     activeDocumentTitle = doc.title || 'Untitled Diagram';
+    knownDocUpdatedAt = Number(doc.updatedAt) || 0;
     try {
-        window.localStorage?.setItem(ACTIVE_DOC_KEY, activeDocumentId);
+        window.sessionStorage?.setItem(ACTIVE_DOC_KEY, activeDocumentId);
     } catch (e) {}
 
     updateDocHeaderUI();
 
+    // resetHistory: the outgoing document's undo snapshots must not leak
+    // into this document (undo would restore the wrong diagram).
     if (doc.data && typeof restoreGraphPayload === 'function') {
-        restoreGraphPayload(doc.data);
+        restoreGraphPayload(doc.data, true);
     } else if (typeof createDefaultStarterGraph === 'function') {
         createDefaultStarterGraph();
     }
@@ -287,8 +343,9 @@ async function createNewDiagram(title = 'Untitled Diagram') {
     await putDiagramInDB(newDoc);
     activeDocumentId = newId;
     activeDocumentTitle = newDoc.title;
+    knownDocUpdatedAt = Number(newDoc.updatedAt) || 0;
     try {
-        window.localStorage?.setItem(ACTIVE_DOC_KEY, activeDocumentId);
+        window.sessionStorage?.setItem(ACTIVE_DOC_KEY, activeDocumentId);
     } catch (e) {}
 
     updateDocHeaderUI();
@@ -316,8 +373,9 @@ async function duplicateCurrentDiagram() {
     await putDiagramInDB(newDoc);
     activeDocumentId = newId;
     activeDocumentTitle = newDoc.title;
+    knownDocUpdatedAt = Number(newDoc.updatedAt) || 0;
     try {
-        window.localStorage?.setItem(ACTIVE_DOC_KEY, activeDocumentId);
+        window.sessionStorage?.setItem(ACTIVE_DOC_KEY, activeDocumentId);
     } catch (e) {}
 
     updateDocHeaderUI();
@@ -342,10 +400,14 @@ async function deleteDiagram(id) {
         return;
     }
 
-    await deleteDiagramFromDB(id);
+    const deleted = await deleteDiagramFromDB(id);
+    if (deleted === false) {
+        showToast('Could not delete the diagram — the storage write failed.', 'error', 4000);
+        return;
+    }
     if (id === activeDocumentId) {
         const remaining = allDocs.filter(d => d.id !== id);
-        await switchDiagram(remaining[0].id);
+        await switchDiagram(remaining[0].id, { saveCurrent: false });
     }
     showToast('Diagram deleted.', 'info', 2000);
 }
@@ -738,8 +800,9 @@ async function createDiagramFromTemplate(templateKey) {
     await putDiagramInDB(newDoc);
     activeDocumentId = newId;
     activeDocumentTitle = newDoc.title;
+    knownDocUpdatedAt = Number(newDoc.updatedAt) || 0;
     try {
-        window.localStorage?.setItem(ACTIVE_DOC_KEY, activeDocumentId);
+        window.sessionStorage?.setItem(ACTIVE_DOC_KEY, activeDocumentId);
     } catch (e) {}
 
     updateDocHeaderUI();

@@ -53,7 +53,7 @@ var NODE_PRICE_CURRENCIES = ['USD', 'EUR', 'GBP', 'JPY', 'CNY', 'TWD', 'PHP'];
 var GROUP_NODE_DEFAULT_SIZE = { width: 280, height: 180 };
 var GROUP_NODE_MIN_SIZE = { width: 180, height: 120 };
 
-var nodes = {};
+var nodes = Object.create(null);
 var connections = [];
 var nodeIdCounter = 0;
 var suspendNodeLabelBlurCommit = false;
@@ -212,8 +212,9 @@ var pendingTableEditContext = null;
         }
 
         // Target density level: spacing 24*zoom, doubled n times until >= 12px.
+        if (!Number.isFinite(zoom) || zoom <= 0) return;
         let targetLevel = 0;
-        for (let s = 24 * zoom; s < 12; s *= 2) targetLevel++;
+        for (let s = 24 * zoom; s < 12 && targetLevel < 32; s *= 2) targetLevel++;
         // The displayed level eases toward the target over time (not with zoom),
         // so at rest every dot is identical and a density change is a brief
         // dissolve. Level d draws the lattice at 24*zoom*2^floor(d) with its
@@ -927,6 +928,7 @@ var pendingTableEditContext = null;
     function getGraphExportPayload() {
         return {
             ...getPersistedGraphData(),
+            ...(typeof activeDocumentId === 'string' && activeDocumentId ? { docId: activeDocumentId } : {}),
             camera: { panX, panY, zoom, at: Date.now() }
         };
     }
@@ -998,7 +1000,23 @@ var pendingTableEditContext = null;
             }
         }
         if (typeof saveActiveDiagramState === 'function') {
-            saveActiveDiagramState(payload);
+            const saveResult = saveActiveDiagramState(payload);
+            if (saveResult && typeof saveResult.then === 'function') {
+                saveResult.then((ok) => {
+                    if (ok === false) {
+                        // Don't claim "Saved" when IndexedDB rejected the
+                        // write (or a cross-tab conflict blocked it — that
+                        // path already toasted the specifics).
+                        const conflicted = typeof crossTabConflictDocId !== 'undefined'
+                            && crossTabConflictDocId === activeDocumentId;
+                        setAutosaveStatus('Not saved');
+                        if (!conflicted && !autosaveQuotaWarningShown) {
+                            autosaveQuotaWarningShown = true;
+                            showToast('Autosave failed — this diagram may not persist after reload.', 'error', 5000);
+                        }
+                    }
+                }).catch(() => {});
+            }
         }
     }
 
@@ -1106,8 +1124,80 @@ var pendingTableEditContext = null;
         updateHistoryButtons();
     }
 
+    var RESERVED_GRAPH_IDS = new Set(['__proto__', 'constructor', 'prototype']);
+
+    function sanitizeGraphId(value) {
+        if (typeof value === 'number' && Number.isFinite(value)) value = String(value);
+        if (typeof value !== 'string') return '';
+        const id = value.trim();
+        return id && !RESERVED_GRAPH_IDS.has(id) ? id : '';
+    }
+
+    function sanitizeGraphFiniteNumber(value, fallback = 0) {
+        const num = Number(value);
+        return Number.isFinite(num) ? num : fallback;
+    }
+
+    // Validates/canonicalizes an untrusted graph payload (JSON import, share
+    // link, storage mirror) BEFORE anything is mutated: plain-object payload
+    // with node/connection arrays, plain-object entries, unique non-reserved
+    // string ids, finite positions, and connections whose endpoints survive.
+    // Returns null when the payload has no usable graph shape.
+    function sanitizeGraphPayload(payload) {
+        if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return null;
+        if (!Array.isArray(payload.nodes) || !Array.isArray(payload.connections)) return null;
+        const seenIds = new Set();
+        const nodes = [];
+        payload.nodes.forEach(entry => {
+            if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return;
+            const id = sanitizeGraphId(entry.id);
+            if (!id || seenIds.has(id)) return;
+            seenIds.add(id);
+            nodes.push({
+                ...entry,
+                id,
+                type: typeof entry.type === 'string' && entry.type ? entry.type : 'process',
+                x: sanitizeGraphFiniteNumber(entry.x, 0),
+                y: sanitizeGraphFiniteNumber(entry.y, 0)
+            });
+        });
+        const tables = [];
+        (Array.isArray(payload.tables) ? payload.tables : []).forEach(entry => {
+            if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return;
+            const id = sanitizeGraphId(entry.id);
+            if (!id || seenIds.has(id)) return;
+            seenIds.add(id);
+            tables.push({
+                ...entry,
+                id,
+                x: sanitizeGraphFiniteNumber(entry.x, 0),
+                y: sanitizeGraphFiniteNumber(entry.y, 0)
+            });
+        });
+        const connections = [];
+        payload.connections.forEach(entry => {
+            if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return;
+            const from = sanitizeGraphId(entry.from);
+            const to = sanitizeGraphId(entry.to);
+            if (!from || !to || !seenIds.has(from) || !seenIds.has(to)) return;
+            connections.push({ ...entry, from, to });
+        });
+        const stringIdList = value => (Array.isArray(value) ? value.filter(id => typeof id === 'string') : []);
+        return {
+            ...payload,
+            nodes,
+            tables,
+            connections,
+            collapsedNodes: stringIdList(payload.collapsedNodes),
+            collapsedSequenceNodes: stringIdList(payload.collapsedSequenceNodes),
+            collapsedDependencyNodes: stringIdList(payload.collapsedDependencyNodes)
+        };
+    }
+
     function restoreGraphPayload(payload, resetHistory = false, options = {}) {
-        const normalizedPayload = normalizePersistedGraphPositions(payload);
+        const sanitizedPayload = sanitizeGraphPayload(payload);
+        if (!sanitizedPayload) return false;
+        const normalizedPayload = normalizePersistedGraphPositions(sanitizedPayload);
         const storedCamera = options.applyStoredCamera === false ? null : getPersistedCamera();
         const payloadCamera = normalizedPayload.camera;
         // Per-document camera beats a stale payload camera unless the payload
@@ -1118,9 +1208,11 @@ var pendingTableEditContext = null;
             zoom = clampZoomValue(storedCamera.zoom);
             updateTransform();
         } else if (payloadCamera) {
-            panX = payloadCamera.panX || 0;
-            panY = payloadCamera.panY || 0;
-            zoom = payloadCamera.zoom || 1;
+            panX = Number.isFinite(Number(payloadCamera.panX)) ? Number(payloadCamera.panX) : 0;
+            panY = Number.isFinite(Number(payloadCamera.panY)) ? Number(payloadCamera.panY) : 0;
+            zoom = Number.isFinite(Number(payloadCamera.zoom)) && Number(payloadCamera.zoom) > 0
+                ? clampZoomValue(Number(payloadCamera.zoom))
+                : 1;
             updateTransform();
         }
 
@@ -1141,6 +1233,7 @@ var pendingTableEditContext = null;
         if (resetHistory) resetSessionHistory();
         saveHistoryState();
         scheduleAutosave();
+        return true;
     }
 
     function loadAutosavedGraph() {
@@ -1262,7 +1355,7 @@ var pendingTableEditContext = null;
 
     function getNextNodeIdCounter(nodeData = []) {
         return nodeData.reduce((maxId, node) => {
-            const num = parseInt(String(node.id || '').split('_')[1], 10);
+            const num = parseInt(String(node?.id || '').split('_')[1], 10);
             return Number.isNaN(num) ? maxId : Math.max(maxId, num + 1);
         }, 0);
     }
@@ -1297,6 +1390,7 @@ var pendingTableEditContext = null;
             totalApproxBytes -= undoStack[0].length * 2;
             undoStack.shift();
         }
+        while (undoStack.length > HISTORY_LIMIT) undoStack.shift();
         redoStack = [];
         scheduleAutosave();
         updateHistoryButtons();
@@ -1304,6 +1398,14 @@ var pendingTableEditContext = null;
 
     function restoreGraphState(snapshot) {
         isRestoringHistory = true;
+        try {
+            restoreGraphStateInternal(snapshot);
+        } finally {
+            isRestoringHistory = false;
+        }
+    }
+
+    function restoreGraphStateInternal(snapshot) {
         pendingContextTextCopy = '';
         clearConnectPreview();
         hideContextMenu();
@@ -1322,8 +1424,8 @@ var pendingTableEditContext = null;
 
         Object.values(nodes).forEach(n => n.el.remove());
         Object.values(tables).forEach(table => table.el.remove());
-        nodes = {};
-        tables = {};
+        nodes = Object.create(null);
+        tables = Object.create(null);
         connections = (snapshot.connections || []).map(c => normalizeConnection(c));
         collapsedSequenceNodes = new Set(snapshot.collapsedSequenceNodes || []);
         collapsedDependencyNodes = new Set(snapshot.collapsedDependencyNodes || []);
@@ -1332,7 +1434,7 @@ var pendingTableEditContext = null;
             collapsedDependencyNodes.add(id);
         });
         nodeIdCounter = snapshot.nodeIdCounter ?? getNextNodeIdCounter(snapshot.nodes || []);
-        tableIdCounter = snapshot.tableIdCounter ?? getNextTableIdCounter([...(snapshot.tables || []), ...((snapshot.nodes || []).filter(node => node.type === 'table'))]);
+        tableIdCounter = snapshot.tableIdCounter ?? getNextTableIdCounter([...(snapshot.tables || []), ...((snapshot.nodes || []).filter(node => node?.type === 'table'))]);
         selectedNodes = new Set();
         selectedTableIds = new Set();
         selectedConnectionIndexes = new Set();
@@ -1354,6 +1456,12 @@ var pendingTableEditContext = null;
         (snapshot.tables || []).forEach(table => {
             createTable(table.id, table.x, table.y, table.html || '', table.bgColor, table.textColor, false, false, table.filtersEnabled, table.filters || [], table.sortState || null);
         });
+
+        // Drop connections whose endpoints no longer exist (including ids
+        // that only resolve through Object.prototype on plain objects).
+        connections = connections.filter(c => c && (
+            Object.hasOwn(nodes, c.from) || Object.hasOwn(tables, c.from))
+            && (Object.hasOwn(nodes, c.to) || Object.hasOwn(tables, c.to)));
 
         updateVisibility();
         clearSelection();
@@ -1384,6 +1492,7 @@ var pendingTableEditContext = null;
         redoStack.push(currentSnapshot);
         restoreGraphState(JSON.parse(undoStack[undoStack.length - 1]));
         updateHistoryButtons();
+        scheduleAutosave();
     }
 
     function redoHistory() {
@@ -1393,6 +1502,7 @@ var pendingTableEditContext = null;
         if (undoStack.length > HISTORY_LIMIT) undoStack.shift();
         restoreGraphState(JSON.parse(snapshot));
         updateHistoryButtons();
+        scheduleAutosave();
     }
 
     function exportSVG() {
