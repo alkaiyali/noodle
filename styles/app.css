@@ -38,6 +38,7 @@
             position: absolute; top: 0; left: 0; width: 100%; height: 100%;
             display: block; pointer-events: none; z-index: 0;
         }
+        #bg-grid[hidden] { display: none; }
         #canvas-content.camera-moving { will-change: transform; }
 
         /* Toolbar */
@@ -288,6 +289,11 @@
 
         body.canvas-interacting .floating-bar::before {
             animation: none;
+        }
+        /* Pause (not remove, so it doesn't jump) while panning/zooming: a running
+           animation forces a full-page repaint+layerize every camera frame. */
+        body.camera-moving .floating-bar::before {
+            animation-play-state: paused;
         }
         
         button {
@@ -1066,18 +1072,12 @@
             z-index: 3;
         }
 
-        /* Apple-style continuous corners: generous radii, upgraded to true
-           squircles where the browser supports corner-shape. */
+        /* Plain border-radius only: corner-shape: squircle made Chrome's GPU
+           raster of nodes slow enough to lag pan, zoom and drag. */
         /* Fixed radius (half the 44px min-height): a pill at default size, but a
            rounded rectangle once resized taller, instead of ballooning into a circle. */
         .node.start { border-radius: 22px; padding-left: 26px; padding-right: 26px; }
         .node.process { border-radius: 14px; }
-        @supports (corner-shape: squircle) {
-            .node.process { border-radius: 22px; corner-shape: squircle; }
-            .node.document { corner-shape: squircle; }
-            .node.note { corner-shape: squircle; }
-            .node.group { corner-shape: squircle; }
-        }
         .node.database {
             border-radius: 16px / 22px;
             position: relative;
@@ -1917,7 +1917,11 @@
             display: none;
         }
         .collapse-btn {
-            position: absolute; bottom: -8px; left: 50%; transform: translateX(-50%);
+            /* Centered with a margin, not transform: a transform per button (and
+               per glyph) gives every node its own paint property node, which made
+               Chrome's per-frame layerization during zoom scale badly with node
+               count. 16px + 2px border = 18px wide, so -9px centers it. */
+            position: absolute; bottom: -8px; left: 50%; margin-left: -9px;
             width: 16px; height: 16px; background: white; border: 1px solid rgba(100, 116, 139, 0.4);
             border-radius: 50%; font-size: 14px; font-weight: bold; line-height: 1;
             color: #94a3b8; cursor: pointer; display: none; z-index: 10;
@@ -1933,9 +1937,9 @@
         .collapse-btn.is-collapsed::after {
             content: ""; position: absolute; left: 50%; top: 50%;
             width: 6px; height: 1px; border-radius: 1px;
-            background: currentColor; transform: translate(-50%, -50%);
+            background: currentColor; margin: -0.5px 0 0 -3px;
         }
-        .collapse-btn.is-collapsed::after { width: 1px; height: 6px; }
+        .collapse-btn.is-collapsed::after { width: 1px; height: 6px; margin: -3px 0 0 -0.5px; }
 
         /* Connectors: a fine, slightly softened line with a slim arrowhead whose
            size doesn't scale with the stroke (markerUnits="userSpaceOnUse"). */
@@ -2121,6 +2125,10 @@
             stroke-linecap: round;
             stroke-linejoin: round;
             fill: none;
+        }
+        .align-menu-btn svg circle.dot-fill {
+            fill: currentColor;
+            stroke: none;
         }
         .align-menu-btn span {
             line-height: 1;

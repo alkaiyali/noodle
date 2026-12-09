@@ -7,6 +7,7 @@ var APP_ACTIONS = {
     'redo': () => redoHistory(),
     'reset-zoom': () => resetZoom(),
     'toggle-snap-grid': () => toggleSnapGrid(),
+    'toggle-dot-grid': () => toggleDotGrid(),
     'toggle-help': () => toggleHelpOverlay(),
     'zoom-out': () => zoomView(-0.1),
     'zoom-in': () => zoomView(0.1),
@@ -256,6 +257,7 @@ bindAppActions();
 bindCustomColorInputs();
 if (typeof initAISidebar === 'function') initAISidebar();
 setSnapToGridEnabled(isSnapToGridEnabled());
+setDotGridEnabled(isDotGridEnabled());
 if (typeof initMinimap === 'function') initMinimap();
 if (typeof getSavedTheme === 'function' && typeof applyTheme === 'function') {
     applyTheme(getSavedTheme());

@@ -122,7 +122,16 @@ var pendingTableEditContext = null;
     var zoomLabelTimer = null;
     // Viewport size is cached (refreshed by invalidateGridSize on resize) so a
     // camera frame never forces a layout read.
-    var gridState = { width: 0, height: 0, dpr: 0, color: '', tile: null, tileKey: '', pattern: null, level: NaN, levelTime: 0 };
+    var gridState = { width: 0, height: 0, dpr: 0, color: '', tile: null, tileKey: '', pattern: null, tiles: new Map(), level: NaN, levelTime: 0 };
+    // Zoom changes the dot spacing every frame. Rebuilding the tile and its
+    // pattern per frame was costly, so while the camera moves tiles are drawn
+    // at spacing quantized to GRID_TILE_STEPS per octave, cached, and the
+    // pattern transform stretches the nearest one (<1.1% off). The canvas
+    // itself stays fixed and is repainted in the same frame as the content
+    // transform: moving it with a CSS transform instead let the bitmap and its
+    // transform reach the screen on different frames, so the dots jumped.
+    var GRID_TILE_STEPS = 32;
+    var GRID_TILE_CACHE_MAX = 48;
     var GRID_FADE_MS = 180;
 
     // Promote the content to its own compositor layer while the camera is
@@ -133,6 +142,10 @@ var pendingTableEditContext = null;
         cameraIdleAt = performance.now() + CAMERA_IDLE_MS;
         if (cameraMovingTimer) return;
         content.classList.add('camera-moving');
+        // Also pauses the toolbar's drifting glow (see app.css): its animation
+        // ticked style every frame, forcing a full-page layerization on every
+        // camera frame, which is costly with many nodes on screen.
+        document.body.classList.add('camera-moving');
         const settle = () => {
             const remaining = cameraIdleAt - performance.now();
             if (remaining > 1) {
@@ -141,6 +154,9 @@ var pendingTableEditContext = null;
             }
             cameraMovingTimer = null;
             content.classList.remove('camera-moving');
+            document.body.classList.remove('camera-moving');
+            // Repaint the grid at the exact spacing now that the camera is still.
+            scheduleGridPaint();
         };
         cameraMovingTimer = setTimeout(settle, CAMERA_IDLE_MS);
     }
@@ -153,6 +169,8 @@ var pendingTableEditContext = null;
     function invalidateGridColor() {
         gridState.color = '';
         gridState.tileKey = '';
+        gridState.pattern = null;
+        gridState.tiles.clear();
         scheduleGridPaint();
     }
 
@@ -169,13 +187,13 @@ var pendingTableEditContext = null;
     }
 
     // The dot grid is one pattern fill on a viewport-sized canvas: a single
-    // 2x-spacing tile (one coarse dot + three fine dots on the same lattice)
-    // is rebuilt only when zoom changes, and panning just shifts the pattern.
-    // Every coarse dot coincides with a fine-lattice point. When the spacing
-    // doubles or halves, the in-between dots fade over GRID_FADE_MS, so the
-    // change never pops and the grid is uniform whenever the camera is still.
+    // 2x-spacing tile (one coarse dot + three fine dots on
+    // the same lattice). Every coarse dot coincides with a fine-lattice point.
+    // When the spacing doubles or halves, the in-between dots fade over
+    // GRID_FADE_MS, so the change never pops and the grid is uniform whenever
+    // the camera is still.
     function paintGrid() {
-        if (!bgGrid || typeof bgGrid.getContext !== 'function') return;
+        if (!bgGrid || bgGrid.hidden || typeof bgGrid.getContext !== 'function') return;
         const ctx = bgGrid.getContext('2d');
         if (!ctx || typeof ctx.createPattern !== 'function') return;
         const dpr = window.devicePixelRatio || 1;
@@ -185,7 +203,9 @@ var pendingTableEditContext = null;
             gridState.dpr = dpr;
             bgGrid.width = Math.max(1, Math.round(gridState.width * dpr));
             bgGrid.height = Math.max(1, Math.round(gridState.height * dpr));
+            gridState.tileKey = '';
             gridState.pattern = null;
+            gridState.tiles.clear();
         }
         if (!gridState.color) {
             gridState.color = getComputedStyle(bgGrid).getPropertyValue('--grid-color').trim() || '#cbd5e1';
@@ -219,45 +239,71 @@ var pendingTableEditContext = null;
         // Smoothstep the alpha and shrink fading dots slightly.
         const fineAlpha = fadeT * fadeT * (3 - 2 * fadeT);
         if (level !== targetLevel) scheduleGridPaint();
-        const dot = Math.min(3, Math.max(1, 1.5 * Math.sqrt(zoom)));
-        const fineDot = dot * (0.55 + 0.45 * fineAlpha);
         const tileCss = step * 2;
-        const tileKey = `${step}|${dot}|${dpr}|${gridState.color}`;
+        // While the camera moves, quantize the spacing (log scale) and the fade
+        // alpha so tiles come from the cache; at rest, use the exact spacing so
+        // dots are crisp and correctly sized.
+        const moving = !!cameraMovingTimer;
+        const qStep = moving
+            ? 12 * Math.pow(2, Math.round(Math.log2(step / 12) * GRID_TILE_STEPS) / GRID_TILE_STEPS)
+            : step;
+        const qZoom = zoom * (qStep / step);
+        const dot = Math.min(3, Math.max(1, 1.5 * Math.sqrt(qZoom)));
+        const qAlpha = moving ? Math.round(fineAlpha * 24) / 24 : fineAlpha;
+        const fineDot = dot * (0.55 + 0.45 * qAlpha);
+        const qTileCss = qStep * 2;
+        const tileKey = `${qStep}|${qAlpha}|${dpr}|${gridState.color}`;
         if (tileKey !== gridState.tileKey) {
-            const tile = gridState.tile || (gridState.tile = document.createElement('canvas'));
-            const tilePx = Math.max(1, Math.round(tileCss * dpr));
-            tile.width = tilePx;
-            tile.height = tilePx;
-            const tctx = tile.getContext('2d');
-            if (!tctx) return;
-            const k = tilePx / tileCss;
-            tctx.fillStyle = gridState.color;
-            tctx.beginPath();
-            tctx.arc(step / 2 * k, step / 2 * k, dot * k, 0, Math.PI * 2);
-            tctx.fill();
-            if (fineAlpha > 0) {
-                tctx.globalAlpha = fineAlpha;
+            let tile = gridState.tiles.get(tileKey);
+            if (!tile) {
+                tile = document.createElement('canvas');
+                const tilePx = Math.max(1, Math.round(qTileCss * dpr));
+                tile.width = tilePx;
+                tile.height = tilePx;
+                const tctx = tile.getContext('2d');
+                if (!tctx) return;
+                const k = tilePx / qTileCss;
+                tctx.fillStyle = gridState.color;
                 tctx.beginPath();
-                for (const fx of [step / 2, step * 1.5]) {
-                    for (const fy of [step / 2, step * 1.5]) {
-                        if (fx === step / 2 && fy === step / 2) continue;
-                        tctx.moveTo((fx + fineDot) * k, fy * k);
-                        tctx.arc(fx * k, fy * k, fineDot * k, 0, Math.PI * 2);
-                    }
-                }
+                tctx.arc(qStep / 2 * k, qStep / 2 * k, dot * k, 0, Math.PI * 2);
                 tctx.fill();
+                if (qAlpha > 0) {
+                    tctx.globalAlpha = qAlpha;
+                    tctx.beginPath();
+                    for (const fx of [qStep / 2, qStep * 1.5]) {
+                        for (const fy of [qStep / 2, qStep * 1.5]) {
+                            if (fx === qStep / 2 && fy === qStep / 2) continue;
+                            tctx.moveTo((fx + fineDot) * k, fy * k);
+                            tctx.arc(fx * k, fy * k, fineDot * k, 0, Math.PI * 2);
+                        }
+                    }
+                    tctx.fill();
+                }
+                if (moving) {
+                    if (gridState.tiles.size >= GRID_TILE_CACHE_MAX) {
+                        gridState.tiles.delete(gridState.tiles.keys().next().value);
+                    }
+                    gridState.tiles.set(tileKey, tile);
+                }
             }
+            gridState.tile = tile;
             gridState.tileKey = tileKey;
-            gridState.pattern = null;
+            // A cached tile keeps its pattern, so cache hits skip createPattern.
+            gridState.pattern = tile.gridPattern || null;
         }
-        if (!gridState.pattern) gridState.pattern = ctx.createPattern(gridState.tile, 'repeat');
+        if (!gridState.pattern) {
+            gridState.pattern = ctx.createPattern(gridState.tile, 'repeat');
+            gridState.tile.gridPattern = gridState.pattern;
+        }
         const pattern = gridState.pattern;
         if (!pattern) return;
+        // Stretch the quantized tile to the real spacing and shift it to the
+        // pan phase, all inside the canvas, so dots and content always agree.
         const ox = ((panX % tileCss) + tileCss) % tileCss;
         const oy = ((panY % tileCss) + tileCss) % tileCss;
-        const scale = (tileCss * dpr) / gridState.tile.width;
+        const pScale = (tileCss * dpr) / gridState.tile.width;
         if (typeof pattern.setTransform === 'function' && typeof DOMMatrix === 'function') {
-            pattern.setTransform(new DOMMatrix([scale, 0, 0, scale, ox * dpr, oy * dpr]));
+            pattern.setTransform(new DOMMatrix([pScale, 0, 0, pScale, ox * dpr, oy * dpr]));
         }
         ctx.setTransform(1, 0, 0, 1, 0, 0);
         ctx.clearRect(0, 0, bgGrid.width, bgGrid.height);
@@ -988,6 +1034,35 @@ var pendingTableEditContext = null;
         const enabled = !isSnapToGridEnabled();
         setSnapToGridEnabled(enabled);
         showToast(enabled ? 'Snap to grid on' : 'Snap to grid off', 'info', 1800);
+    }
+
+    var DOT_GRID_STORAGE_KEY = 'graph-dot-grid';
+
+    function isDotGridEnabled() {
+        try { return window.localStorage?.getItem(DOT_GRID_STORAGE_KEY) !== '0'; }
+        catch (err) { return true; }
+    }
+
+    function setDotGridEnabled(enabled) {
+        try { window.localStorage?.setItem(DOT_GRID_STORAGE_KEY, enabled ? '1' : '0'); }
+        catch (err) {}
+        if (bgGrid) bgGrid.hidden = !enabled;
+        const dotBtn = document.getElementById('dotGridBtn');
+        if (dotBtn) {
+            dotBtn.classList.toggle('active', enabled);
+            dotBtn.setAttribute('aria-pressed', String(enabled));
+        }
+        // Canvas was skipped while hidden, so repaint for the current camera.
+        if (enabled) {
+            gridState.level = NaN;
+            scheduleGridPaint();
+        }
+    }
+
+    function toggleDotGrid() {
+        const enabled = !isDotGridEnabled();
+        setDotGridEnabled(enabled);
+        showToast(enabled ? 'Dot background on' : 'Dot background off', 'info', 1800);
     }
 
     function roundPersistedPositionValue(value) {
