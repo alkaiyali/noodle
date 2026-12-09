@@ -2257,8 +2257,48 @@
         });
     }
 
+    // The SVG layer's own box used to be viewport-sized at the origin, so on a
+    // spread-out diagram nearly every edge was overflow far outside it. Chrome
+    // handled that badly: it redid layerization and raster work for the SVG on
+    // every pan/zoom frame (the main cause of zoom stutter). Size the SVG to
+    // cover its edges instead, with a matching viewBox so user coordinates are
+    // still canvas coordinates. Bounds snap outward to SVG_BOUNDS_SNAP so
+    // dragging nodes rarely changes them; overflow stays visible, so anything
+    // briefly outside (e.g. the connect preview line) still draws.
+    var SVG_BOUNDS_SNAP = 256;
+    var SVG_BOUNDS_MARGIN = 64;
+    var svgLayerBoundsKey = '';
+
+    function updateSvgLayerBounds(minX, minY, maxX, maxY) {
+        let key = '';
+        let x = 0, y = 0, w = 0, h = 0;
+        if (minX <= maxX && minY <= maxY) {
+            x = Math.floor((minX - SVG_BOUNDS_MARGIN) / SVG_BOUNDS_SNAP) * SVG_BOUNDS_SNAP;
+            y = Math.floor((minY - SVG_BOUNDS_MARGIN) / SVG_BOUNDS_SNAP) * SVG_BOUNDS_SNAP;
+            w = Math.ceil((maxX + SVG_BOUNDS_MARGIN) / SVG_BOUNDS_SNAP) * SVG_BOUNDS_SNAP - x;
+            h = Math.ceil((maxY + SVG_BOUNDS_MARGIN) / SVG_BOUNDS_SNAP) * SVG_BOUNDS_SNAP - y;
+            key = `${x} ${y} ${w} ${h}`;
+        }
+        if (key === svgLayerBoundsKey) return;
+        svgLayerBoundsKey = key;
+        if (!key) {
+            svgLayer.removeAttribute('viewBox');
+            svgLayer.style.removeProperty('left');
+            svgLayer.style.removeProperty('top');
+            svgLayer.style.removeProperty('width');
+            svgLayer.style.removeProperty('height');
+            return;
+        }
+        svgLayer.setAttribute('viewBox', key);
+        svgLayer.style.left = `${x}px`;
+        svgLayer.style.top = `${y}px`;
+        svgLayer.style.width = `${w}px`;
+        svgLayer.style.height = `${h}px`;
+    }
+
     function renderConnectionsNow() {
         const ns = "http://www.w3.org/2000/svg";
+        let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
         while (renderedConnectionGroups.length > connections.length) {
             const stale = renderedConnectionGroups.pop();
             if (stale) removeConnectionGroup(stale);
@@ -2278,7 +2318,13 @@
                 renderedConnectionGroups[index] = entry;
             }
             updateConnectionGroup(entry, conn, index, metrics);
+            // Curve and elbow control points stay inside the start/end box.
+            minX = Math.min(minX, metrics.start.x, metrics.end.x);
+            minY = Math.min(minY, metrics.start.y, metrics.end.y);
+            maxX = Math.max(maxX, metrics.start.x, metrics.end.x);
+            maxY = Math.max(maxY, metrics.start.y, metrics.end.y);
         });
+        updateSvgLayerBounds(minX, minY, maxX, maxY);
         syncConnectionLabelEditorPosition();
         renderConnectPreview();
         if (typeof renderMinimap === 'function') renderMinimap();

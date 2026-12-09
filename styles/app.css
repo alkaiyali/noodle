@@ -315,6 +315,15 @@
             -webkit-backdrop-filter: blur(18px) saturate(180%);
             backdrop-filter: blur(18px) saturate(180%);
         }
+        /* Buttons on the canvas (table filter/drag/add controls, ~16 per table)
+           have near-opaque fills, so the blur is invisible, but each
+           backdrop-filter made Chrome give the button its own GPU layer and
+           re-blur what is behind it on every pan/zoom frame. It also forced
+           everything painted above them into extra overlap layers. */
+        #canvas-content button {
+            -webkit-backdrop-filter: none;
+            backdrop-filter: none;
+        }
         button::before {
             content: "";
             position: absolute;
@@ -3126,10 +3135,10 @@ body.connect-mode-active #canvas-viewport {
         transform: none !important;
     }
 
+    /* Stays absolute: it is sized and positioned (with a matching viewBox)
+       to cover its edges, in the same containing block as the nodes. */
     #svg-layer {
-        position: static !important;
-        width: auto !important;
-        height: auto !important;
+        position: absolute !important;
     }
 
     #bg-grid {
